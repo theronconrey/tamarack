@@ -405,7 +405,8 @@ test("a new drive that may join gets the banner when nothing else is wrong", () 
     const fresh = { device: "/dev/sde", verdict: "suggest", size: 8 * TB, model: "WDC WD80", serial: "WD-ABCD1234", warnings: [], reasons: [] };
     const b = S.banner(S.read(props({ Candidates: candidates([fresh]) })));
     assert.equal(b.title, "A new 8 TB drive is ready");
-    assert.match(b.text, /tamarack engine add \/dev\/sde/);
+    assert.deepEqual(b.action, { label: "Add it to the pool", op: "plan", kind: "add", args: ["/dev/sde"] });
+    assert.doesNotMatch(b.text, /tamarack engine/);
     const usb = { device: "/dev/sdf", verdict: "refuse", size: 1 * TB, reasons: ["it is connected by USB, which can drop out"] };
     assert.equal(S.banner(S.read(props({ Candidates: candidates([usb]) }))).title, "Your data is protected");
 });
@@ -417,13 +418,17 @@ test("a failed drive with a big enough new one says how to rebuild onto it", () 
         Candidates: candidates([fresh]),
     })));
     assert.equal(b.tone, "danger");
-    assert.match(b.text, /tamarack engine rebuild \/dev\/sdc \/dev\/sde/);
+    assert.match(b.text, /A new 8 TB drive is connected and is large enough to rebuild onto/);
+    assert.deepEqual(b.action, {
+        label: "Rebuild onto it", op: "plan", kind: "rebuild", args: ["/dev/sdc", "/dev/sde"],
+    });
     const small = { device: "/dev/sde", verdict: "suggest", size: 2 * TB };
     const c = S.banner(S.read(props({
         Health: health("degraded", { "/dev/sdc": "missing" }),
         Candidates: candidates([small]),
     })));
     assert.match(c.text, /Replace it with a drive of 4 TB or more/);
+    assert.deepEqual(c.action, { label: "Replace the drive", href: "#drives" });
 });
 
 test("other drives say whether they can be used, and why not", () => {
@@ -435,4 +440,141 @@ test("other drives say whether they can be used, and why not", () => {
         ["Can be added", "ST2000, serial …Z3Z4", "/dev/sde holds a 2.00 TB NTFS drive; joining the pool erases it"],
         ["Can't be used", "Flash", "It is connected by USB."],
     ]);
+});
+
+// --- guided changes -------------------------------------------------------------------
+
+test("with no pool, the banner offers to set one up on the page", () => {
+    const b = S.banner(S.read({ State: "idle" }));
+    assert.equal(b.title, "No storage pool yet");
+    assert.deepEqual(b.action, { label: "Set up storage", op: "setup" });
+    assert.doesNotMatch(b.text, /terminal/);
+});
+
+test("setting up offers the drives the engine allows, ticking only the suggested ones", () => {
+    const model = S.read({ Candidates: JSON.stringify([
+        { device: "/dev/sda", verdict: "suggest", size: 4 * TB },
+        { device: "/dev/sdb", verdict: "warn", size: 4 * TB, warnings: ["/dev/sdb holds a ext4 filesystem; joining the pool erases it"] },
+        { device: "/dev/nvme0n1", verdict: "refuse", size: 1 * TB, reasons: ["the operating system is on it"] },
+    ]) });
+    const rows = S.setupChoices(model);
+    assert.deepEqual(rows.map(r => [r.device, r.usable, r.checked]),
+        [["/dev/sda", true, true], ["/dev/sdb", true, false], ["/dev/nvme0n1", false, false]]);
+    assert.deepEqual(rows[2].lines, ["The operating system is on it."]);
+    assert.equal(S.setupPreview(0).ok, false);
+    assert.match(S.setupPreview(1).text, /not a dead drive/);
+    assert.match(S.setupPreview(3).text, /any one drive fails/);
+});
+
+test("each kind of change asks the engine for its plan with the right call", () => {
+    assert.deepEqual(S.planCall("create", ["/dev/sda", "/dev/sdb"]), ["PlanCreate", "as", [["/dev/sda", "/dev/sdb"]]]);
+    assert.deepEqual(S.planCall("add", ["/dev/sde"]), ["PlanAdd", "s", ["/dev/sde"]]);
+    assert.deepEqual(S.planCall("replace", ["/dev/sdc", "/dev/sde"]), ["PlanReplace", "ss", ["/dev/sdc", "/dev/sde"]]);
+    assert.deepEqual(S.planCall("rebuild", ["/dev/sdc", "/dev/sde"]), ["PlanRebuild", "ss", ["/dev/sdc", "/dev/sde"]]);
+});
+
+function plan(extra = {}) {
+    return {
+        Kind: "add",
+        Digest: "sha256:abc",
+        Summary: JSON.stringify({
+            kind: "add",
+            before: { drives: ["/dev/sda"], drive_failures_tolerated: 1, usable_bytes_nominal: 16 * TB },
+            after: { drives: ["/dev/sda"], drive_failures_tolerated: 1, usable_bytes_nominal: 24 * TB },
+        }),
+        Steps: [["Partition the new drive", "", ["parted --script /dev/sde mklabel gpt"]],
+                ["Grow layer 1 onto it", "md copies data while your files stay available.", ["mdadm --grow /dev/md/tk-l1 --raid-devices=5"]]],
+        Warnings: ["/dev/sde reports no health (SMART) data"],
+        Erases: ["/dev/sde"],
+        ...extra,
+    };
+}
+
+test("a plan reads in words, with the commands kept for one click deeper", () => {
+    const model = S.read(props({ Candidates: candidates([{ device: "/dev/sde", verdict: "warn", size: 8 * TB, model: "WDC WD80" }]) }));
+    const r = S.planReview("add", plan(), model);
+    assert.equal(r.title, "Add a drive to your pool");
+    assert.equal(r.before, "Now: 16 TB for your files, survives one drive failure.");
+    assert.equal(r.after, "After: 24 TB for your files, survives one drive failure.");
+    assert.deepEqual(r.steps.map(s => s.title), ["Partition the new drive", "Grow layer 1 onto it"]);
+    assert.equal(r.steps[1].note, "Md copies data while your files stay available.");
+    assert.deepEqual(r.steps[0].commands, ["parted --script /dev/sde mklabel gpt"]);
+    assert.deepEqual(r.warnings, ["/dev/sde reports no health (SMART) data."]);
+    assert.deepEqual(r.erases, [{ device: "/dev/sde", text: "8 TB drive, WDC WD80 (/dev/sde)" }]);
+    assert.match(r.confirm, /type its name: \/dev\/sde$/);
+    assert.match(r.while, /carries on from where it stopped/);
+});
+
+test("a new pool's plan has no before, and names every drive it erases", () => {
+    const created = plan({
+        Kind: "create",
+        Summary: JSON.stringify({ kind: "create", before: null,
+            after: { drives: ["/dev/sda", "/dev/sdb"], drive_failures_tolerated: 1, usable_bytes_nominal: 4 * TB } }),
+        Erases: ["/dev/sda", "/dev/sdb"],
+    });
+    const r = S.planReview("create", created, S.read({}));
+    assert.equal(r.before, "");
+    assert.equal(r.after, "You'll have 4 TB for your files, survives one drive failure.");
+    assert.match(r.confirm, /type each name: \/dev\/sda \/dev\/sdb$/);
+    assert.equal(r.go, "Set up the pool");
+});
+
+test("only the exact drives to be erased confirm a plan", () => {
+    const erases = ["/dev/sda", "/dev/sdb"];
+    assert.equal(S.confirmMatches("/dev/sdb /dev/sda", erases), true);
+    assert.equal(S.confirmMatches(" /dev/sda,  /dev/sdb ", erases), true);
+    assert.equal(S.confirmMatches("/dev/sda", erases), false);
+    assert.equal(S.confirmMatches("/dev/sda /dev/sdb /dev/sdc", erases), false);
+    assert.equal(S.confirmMatches("sda sdb", erases), false);
+    assert.equal(S.confirmMatches("", []), true);
+});
+
+test("a refused plan says why, with the one thing that lets it go ahead", () => {
+    const err = n => ({ name: "io.github.theronconrey.Tamarack1.Error." + n, message: "x" });
+    assert.equal(S.planError(err("NoUps")).fix, "no-ups");
+    assert.equal(S.planError(err("NoRecentBackup")).fix, "backup");
+    for (const n of ["StalePlan", "NoSuchPlan", "DriveChanged"]) {
+        const e = S.planError(err(n));
+        assert.equal(e.fix, "replan");
+        assert.match(e.text, /Nothing was changed/);
+    }
+    const denied = S.planError({ name: "org.freedesktop.DBus.Error.AccessDenied", message: "no" });
+    assert.equal(denied.fix, "");
+    assert.match(denied.text, /administrative access/);
+    assert.equal(S.planError(err("Degraded")).text, "X.");
+});
+
+test("drive cards offer a replacement or a rebuild only onto a drive that is large enough", () => {
+    const big = { device: "/dev/sde", verdict: "suggest", size: 8 * TB };
+    const cards = S.driveCards(S.read(props({ Candidates: candidates([big, { device: "/dev/sdf", verdict: "refuse", size: 8 * TB }]) })));
+    assert.equal(cards[0].change.kind, "replace");
+    assert.deepEqual(cards[0].change.choices.map(c => c.device), ["/dev/sde"]);
+    const small = { device: "/dev/sde", verdict: "suggest", size: 4 * TB };
+    const some = S.driveCards(S.read(props({ Candidates: candidates([small]) })));
+    assert.equal(some[0].change, null);  // 8 TB drive: a 4 TB one can't replace it
+    assert.equal(some[2].change.kind, "replace");
+    const failed = S.driveCards(S.read(props({
+        Health: health("degraded", { "/dev/sdc": "missing" }), Candidates: candidates([big]),
+    })));
+    assert.equal(failed[2].change.kind, "rebuild");
+    assert.equal(failed[2].change.label, "Rebuild onto a new drive");
+    assert.equal(failed[0].change, null);  // no replacing while a drive is missing
+});
+
+test("a drive is offered for adding only to a pool that is whole", () => {
+    const fresh = { device: "/dev/sde", verdict: "suggest", size: 8 * TB };
+    const whole = S.otherDrives(S.read(props({ Candidates: candidates([fresh]) })));
+    assert.equal(whole[0].addable, true);
+    const failed = S.otherDrives(S.read(props({ Health: health("degraded", { "/dev/sdc": "missing" }), Candidates: candidates([fresh]) })));
+    assert.equal(failed[0].addable, false);
+    assert.equal(failed[0].usable, true);
+    const noPool = S.otherDrives(S.read({ Candidates: JSON.stringify([fresh]) }));
+    assert.equal(noPool[0].addable, false);
+});
+
+test("Execute gets the drives as typed, and no-ups only when chosen", () => {
+    assert.deepEqual(S.executeOptions(" /dev/sda, /dev/sdb ", false),
+        { "confirm-erase": { t: "as", v: ["/dev/sda", "/dev/sdb"] } });
+    assert.deepEqual(S.executeOptions("/dev/sde", true),
+        { "confirm-erase": { t: "as", v: ["/dev/sde"] }, "no-ups": { t: "b", v: true } });
 });

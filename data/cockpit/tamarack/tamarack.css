@@ -301,3 +301,23 @@ h3 { margin: 0; font-size: 17px; font-family: "Red Hat Display", "RedHatDisplay"
     .tk-grid { grid-template-columns: 1fr; }
     .tk-tabs a { padding: 0 10px; }
 }
+
+/* Guided changes: set up, add, replace, rebuild */
+.tk-change { margin-bottom: 16px; }
+.tk-change form { max-width: 720px; }
+.tk-drive-choice { flex-wrap: wrap; }
+.tk-drive-choice .tk-file-name { flex: 1 1 220px; }
+.tk-outcome { display: flex; flex-direction: column; gap: 4px; }
+.tk-outcome p { margin: 0; }
+.tk-outcome .tk-after { font-weight: 700; }
+.tk-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+.tk-steps p { margin: 2px 0 0; }
+.tk-commands summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--tk-blue); }
+.tk-commands pre {
+    margin: 0; padding: 12px; background: #f5f5f5; border-radius: 4px; overflow-x: auto;
+    font-family: "Red Hat Mono", "RedHatMono", ui-monospace, monospace; font-size: 13px; white-space: pre;
+}
+.tk-erase { border-left: 4px solid var(--tk-danger); padding: 4px 0 4px 12px; }
+.tk-erase ul { margin: 6px 0 0; padding-left: 18px; }
+.tk-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
+.tk-card-actions select { min-height: 44px; }

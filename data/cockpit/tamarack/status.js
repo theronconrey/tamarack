@@ -131,6 +131,9 @@ function otherDrives(model) {
             tone: words[1],
             lines: words[2],
             usable: c.verdict === "suggest" || c.verdict === "warn",
+            // Offered "Add to the pool": a pool exists and is whole.
+            addable: (c.verdict === "suggest" || c.verdict === "warn") && !!model.layout &&
+                model.health.status !== "degraded",
             bytes: c.size || 0,
         };
     });
@@ -143,7 +146,9 @@ function banner(model, job) {
         return {
             tone: "neutral",
             title: "No storage pool yet",
-            text: "Create one from a terminal for now: tamarack engine create, with the drives to use.",
+            text: "Choose the drives to use. Nothing is erased until you've seen the plan " +
+                "and typed the name of each drive it erases.",
+            action: { label: "Set up storage", op: "setup" },
         };
     }
     if (model.state === "running" && job) {
@@ -183,19 +188,23 @@ function banner(model, job) {
         let next = missing.length === 1
             ? "Replace it with a drive of " + missing[0].size + " or more."
             : "Replace the failed drive.";
+        let action = { label: "Replace the drive", href: "#drives" };
         if (missing.length === 1) {
             const needed = model.layout.drives.find(d => d.device === missing[0].device).size;
             const spare = fresh.find(d => d.bytes >= needed);
             if (spare) {
-                next = "A new " + spare.size + " drive is connected. To rebuild onto it, for now run: " +
-                    "tamarack engine rebuild " + missing[0].device + " " + spare.device + ".";
+                next = "A new " + spare.size + " drive is connected and is large enough to rebuild onto.";
+                action = {
+                    label: "Rebuild onto it", op: "plan", kind: "rebuild",
+                    args: [missing[0].device, spare.device],
+                };
             }
         }
         return {
             tone: "danger",
             title: missing.length === 1 ? missing[0].label + " has failed" : "A drive has failed",
             text: "Every file is still readable, but another failure now would lose data. " + next,
-            action: { label: "Replace the drive", href: "#drives" },
+            action,
         };
     }
     if (failing.length) {
@@ -233,9 +242,8 @@ function banner(model, job) {
         return {
             tone: "neutral",
             title: "A new " + d.size + " drive is ready",
-            text: "It isn't part of your pool yet. " + (d.lines.length ? d.lines[0] + ". " : "") +
-                "To add it, for now run: tamarack engine add " + d.device + ".",
-            action: { label: "See the drive", href: "#drives" },
+            text: "It isn't part of your pool yet." + (d.lines.length ? " " + sentence(d.lines[0]) : ""),
+            action: { label: "Add it to the pool", op: "plan", kind: "add", args: [d.device] },
         };
     }
     return {
@@ -312,8 +320,17 @@ function driveCards(model) {
         const used = allocatedOn(model.layout, i);
         const spare = size - used;
         const heat = temperature(info.temperature_c, info.kind);
+        // With a drive failed, rebuilding is the only change the engine
+        // takes: it refuses to replace or add until the pool is whole.
+        const fits = otherDrives(model).filter(o => o.usable && o.bytes >= size);
+        const degraded = model.health.status === "degraded";
+        const change = !fits.length ? null : row.state === "missing"
+            ? { label: "Rebuild onto a new drive", kind: "rebuild", choices: fits }
+            : degraded ? null
+            : { label: "Replace with another drive", kind: "replace", choices: fits };
         return {
             ...row,
+            change,
             model: info.model || "",
             serial: info.serial || "",
             kind: { hdd: "Hard drive", ssd: "SSD" }[info.kind] || "",
@@ -580,6 +597,159 @@ function restoredMessage(path) {
         ", next to the original. Nothing was overwritten.";
 }
 
+// --- guided changes: set up, add, replace, rebuild -------------------------
+//
+// Each is a plan the engine makes, shown here in words, then run only after
+// the person types the name of every drive it erases; polkit asks for the
+// admin password at Execute.
+
+const PLAN_METHODS = {
+    create: ["PlanCreate", "as"],
+    add: ["PlanAdd", "s"],
+    replace: ["PlanReplace", "ss"],
+    rebuild: ["PlanRebuild", "ss"],
+};
+
+const PLAN_TITLES = {
+    create: "Set up your storage pool",
+    add: "Add a drive to your pool",
+    replace: "Replace a drive",
+    rebuild: "Rebuild onto a new drive",
+};
+
+const PLAN_GO = {
+    create: "Set up the pool",
+    add: "Add the drive",
+    replace: "Replace the drive",
+    rebuild: "Rebuild onto it",
+};
+
+// The D-Bus call that makes a plan: [method, signature, args].
+function planCall(kind, args) {
+    const [method, signature] = PLAN_METHODS[kind];
+    return [method, signature, kind === "create" ? [args] : args];
+}
+
+// The drives a new pool could use, as the engine judged them. Those it
+// suggests start ticked; those with warnings are offered but not ticked.
+function setupChoices(model) {
+    return otherDrives(model).map(d => ({ ...d, checked: d.verdict === "suggest" }));
+}
+
+// One line under the choices, before any plan exists.
+function setupPreview(count) {
+    if (!count) return { ok: false, text: "Choose at least one drive." };
+    if (count === 1) {
+        return {
+            ok: true,
+            text: "With one drive, two copies of everything are kept on it: that guards against bad spots, " +
+                "not a dead drive. You can add a second drive later.",
+        };
+    }
+    return {
+        ok: true,
+        text: "With " + count + " drives, every file stays readable if any one drive fails. " +
+            "The plan shows exactly how much space you'll have.",
+    };
+}
+
+function protectionWords(tolerated) {
+    if (tolerated >= 2) return "survives two drive failures";
+    if (tolerated === 1) return "survives one drive failure";
+    return "not protected against a drive failure";
+}
+
+// A plan in words: before and after, the steps (commands one click away),
+// the warnings and the drives it erases. `plan` holds the Plan properties.
+function planReview(kind, plan, model) {
+    const summary = parse(plan.Summary, {});
+    const side = s => s && s.usable_bytes_nominal !== undefined
+        ? formatSize(s.usable_bytes_nominal) + " for your files, " + protectionWords(s.drive_failures_tolerated)
+        : "";
+    const known = {};
+    for (const c of model.candidates || []) known[c.device] = c;
+    const labels = {};
+    for (const r of drives(model)) labels[r.device] = r.label;
+    const erases = (plan.Erases || []).map(device => {
+        const c = known[device] || {};
+        const what = [c.size ? formatSize(c.size) + " drive" : "", c.model || "", labels[device] || ""]
+            .filter(Boolean).join(", ");
+        return { device, text: what ? what + " (" + device + ")" : device };
+    });
+    return {
+        title: PLAN_TITLES[kind] || "A storage change",
+        go: PLAN_GO[kind] || "Go ahead",
+        before: summary.before ? "Now: " + side(summary.before) + "." : "",
+        after: (summary.before ? "After: " : "You'll have ") + side(summary.after) + ".",
+        steps: (plan.Steps || []).map(([title, note, commands]) => ({
+            title: title.replace(/\.$/, ""),
+            note: note ? sentence(note.replace(/\.$/, "")) : "",
+            commands: commands || [],
+        })),
+        warnings: (plan.Warnings || []).map(w => sentence(w.replace(/\.$/, ""))),
+        erases,
+        while: kind === "create"
+            ? "Setting up takes a few minutes. Keep the power on until it's done."
+            : "Your files stay available while it runs, which can take hours on large drives. " +
+              "Keep the power on and don't remove any drive. If the power goes off, it carries on " +
+              "from where it stopped.",
+        confirm: erases.length === 1
+            ? "Everything on this drive will be erased. To go ahead, type its name: " + erases[0].device
+            : "Everything on these drives will be erased. To go ahead, type each name: " +
+              erases.map(e => e.device).join(" "),
+    };
+}
+
+// Whether what the person typed names exactly the drives to be erased.
+function confirmMatches(typed, erases) {
+    const words = String(typed || "").split(/[\s,]+/).filter(Boolean).sort();
+    const want = (erases || []).map(e => (typeof e === "string" ? e : e.device)).sort();
+    return words.length === want.length && words.every((w, i) => w === want[i]);
+}
+
+// Execute's options: the drives as typed, and "no-ups" once the person
+// chose to go ahead without a UPS.
+function executeOptions(typed, noUps) {
+    const options = { "confirm-erase": { t: "as", v: String(typed || "").split(/[\s,]+/).filter(Boolean) } };
+    if (noUps) options["no-ups"] = { t: "b", v: true };
+    return options;
+}
+
+const ENGINE_ERROR = "io.github.theronconrey.Tamarack1.Error.";
+
+// Why a plan didn't run, and the one thing that would let it: go ahead
+// without a UPS, confirm a recent backup, or make a new plan.
+function planError(error) {
+    const name = (error && error.name) || "";
+    const short = name.startsWith(ENGINE_ERROR) ? name.slice(ENGINE_ERROR.length) : "";
+    if (short === "NoUps") {
+        return {
+            text: "No UPS (battery backup) is connected. If the power goes off in the middle, " +
+                "the change carries on afterwards, but a UPS keeps the drives from stopping mid-write.",
+            fix: "no-ups",
+            fixLabel: "Go ahead without a UPS",
+        };
+    }
+    if (short === "NoRecentBackup") {
+        return {
+            text: "This changes drives that hold your files. First make sure you have a copy of them " +
+                "somewhere else from the last 7 days.",
+            fix: "backup",
+            fixLabel: "I have a recent backup",
+        };
+    }
+    if (short === "StalePlan" || short === "NoSuchPlan" || short === "DriveChanged") {
+        return {
+            text: "Something changed since this plan was made" +
+                (short === "DriveChanged" ? " (a drive is not the one the plan was made for)" : "") +
+                ". Nothing was changed. Make a new plan to see what it would do now.",
+            fix: "replan",
+            fixLabel: "Make a new plan",
+        };
+    }
+    return { text: changeError(error), fix: "", fixLabel: "" };
+}
+
 // --- the Activity tab -----------------------------------------------------
 
 const JOB_TITLES = {
@@ -648,6 +818,7 @@ const api = {
     SEC_SYS_NOTE, WIDE_NOTE,
     PERIODS, scheduleSentence, snapshotSummary, snapshotRows, checkSchedule, scheduleRequest,
     breadcrumb, browseRows, restoredMessage, otherDrives,
+    planCall, setupChoices, setupPreview, protectionWords, planReview, confirmMatches, executeOptions, planError,
 };
 if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
