@@ -79,7 +79,18 @@ assert t["shares"][0]["address"].endswith(":/srv/tamarack/shares/photos"), t["sh
 assert t["history"][0]["title"] == "Set up the pool" and t["history"][0]["result"] == "Done", t["history"]
 assert t["snapshots"] and t["snapshots"][0]["label"] == "before the test", t["snapshots"]
 assert t["schedule"].startswith("A snapshot of your shares every hour"), t["schedule"]
-' || fail "the Drives, Shares or Activity tab is wrong"
+# Advanced: the real array, read from sysfs by the engine, as an ordinary user sees it.
+a = t["advanced"]
+(layer,) = a["layers"]
+assert layer["device"] == "/dev/md/tk-l1" and layer["kernelName"].startswith("md"), layer
+assert layer["tone"] in ("ok", "working"), layer  # the first sync may still be running
+assert [m["name"] for m in layer["members"]] == ["tk-d1-p2", "tk-d2-p2"], layer["members"]
+assert all(m["where"] and m["stateText"] == "Working" for m in layer["members"]), layer["members"]
+assert layer["missing"] == [], layer
+assert layer["policy"].startswith("Partial parity log"), layer
+assert [d["holds"] for d in a["drives"]] == ["Part of layer 1"] * 2, a["drives"]
+assert json.loads(a["record"])["format"] == "tamarack-layout"
+' || fail "the Drives, Shares, Activity or Advanced tab is wrong"
 
 # Edit: the page sends the share it read, with only "what they can do" changed.
 echo "$props" | python3 -c '

@@ -177,6 +177,7 @@ button.tk-button:disabled { opacity: 0.6; cursor: default; }
 .tk-pill.tk-tone-warning { background: var(--tk-warn-bg); color: var(--tk-warn-text); border: 1px solid var(--tk-warn); }
 .tk-pill.tk-tone-danger { background: var(--tk-danger); color: #ffffff; font-weight: 700; }
 .tk-pill.tk-tone-neutral { background: #f0f0f0; color: var(--tk-muted); }
+.tk-pill.tk-tone-working { background: var(--tk-info-bg); color: var(--tk-info-text); border: 1px solid var(--tk-blue); }
 
 /* --- space --- */
 
@@ -321,3 +322,12 @@ h3 { margin: 0; font-size: 17px; font-family: "Red Hat Display", "RedHatDisplay"
 .tk-erase ul { margin: 6px 0 0; padding-left: 18px; }
 .tk-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
 .tk-card-actions select { min-height: 44px; }
+
+/* Advanced */
+.tk-layer { border-top: 1px solid var(--tk-line); padding-top: 12px; margin-top: 12px; }
+.tk-layer:first-child { border-top: 0; margin-top: 0; }
+.tk-layer h3 { margin: 0; }
+.tk-file-name code, .tk-small code, p code {
+    font-family: "Red Hat Mono", "RedHatMono", ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere;
+}
+.tk-links { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
