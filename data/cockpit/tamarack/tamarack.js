@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The Tamarack page in Cockpit: the Overview and the Drives, Shares, Snapshots and
-// Activity tabs. The changes it makes so far: shares, the snapshot schedule,
-// restoring from a snapshot, and continuing or cancelling a paused job. It talks only to
+// Activity tabs. The changes it makes: setting up the pool, adding, replacing
+// and rebuilding onto a drive (each a plan reviewed here first), shares, the
+// snapshot schedule, restoring from a snapshot, and continuing or cancelling
+// a paused job. It talks only to
 // the engine (io.github.theronconrey.Tamarack1 on the system bus) and draws
 // what status.js works out. Every text from the engine goes in with
 // textContent, never as HTML.
@@ -14,6 +16,7 @@ const BUS_NAME = "io.github.theronconrey.Tamarack1";
 const ROOT = "/io/github/theronconrey/Tamarack1";
 const MANAGER = BUS_NAME + ".Manager";
 const JOB = BUS_NAME + ".Job";
+const PLAN = BUS_NAME + ".Plan";
 
 const S = TamarackStatus;
 
@@ -27,6 +30,12 @@ function el(tag, className, text) {
 function replace(id, ...children) {
     const target = document.getElementById(id);
     target.replaceChildren(...children);
+}
+
+function button(text, kind) {
+    const b = el("button", "tk-button" + (kind ? " " + kind : ""), text);
+    b.type = "button";
+    return b;
 }
 
 const ICONS = {
@@ -57,8 +66,12 @@ function drawBanner(b) {
     const words = el("div", "tk-banner-words");
     words.append(el("strong", "tk-banner-title", b.title), el("span", "tk-banner-text", b.text));
     section.append(shieldIcon(b.tone), words);
-    if (b.action && b.action.op) {
+    if (b.action && b.action.op === "resume") {
         section.append(jobControls(b));
+    } else if (b.action && b.action.op) {
+        const start = button(b.action.label);
+        start.addEventListener("click", () => openChange(b.action));
+        section.append(start);
     } else if (b.action) {
         const a = el("a", "tk-button", b.action.label);
         a.href = b.action.href;
@@ -222,6 +235,7 @@ function drawDriveCards(cards, advice) {
         card.append(facts);
         if (c.waiting) card.append(el("p", "tk-muted tk-small", c.waiting));
         if (c.detail) card.append(el("p", "tk-small", c.detail));
+        if (c.change) card.append(changeChooser(c));
         list.push(card);
     }
     replace("tk-drive-cards", ...list);
@@ -258,10 +272,37 @@ function drawOtherDrives(rows) {
         name.append(el("strong", "", r.size + " drive"), document.createTextNode(" · " + r.name));
         name.title = r.device;
         item.append(name, el("span", "tk-pill tk-tone-" + r.tone, r.stateText));
+        if (r.addable) {
+            const add = button("Add to the pool", "tk-secondary");
+            add.addEventListener("click", () => startPlan("add", [r.device]));
+            item.append(add);
+        }
         for (const line of r.lines) item.append(el("p", "tk-small tk-muted tk-file-note", line));
         list.append(item);
     }
     replace("tk-other-drives", list);
+}
+
+// Replace a pool drive, or rebuild a missing one, onto a connected drive
+// that is large enough: a button, with a choice when there is more than one.
+function changeChooser(c) {
+    const box = el("div", "tk-card-actions");
+    let pick = null;
+    if (c.change.choices.length > 1) {
+        pick = el("select");
+        pick.setAttribute("aria-label", "Drive to use");
+        for (const o of c.change.choices) {
+            const option = el("option", "", o.size + " drive · " + (o.name || o.device));
+            option.value = o.device;
+            pick.append(option);
+        }
+    }
+    const only = c.change.choices[0];
+    const go = button(pick ? c.change.label : c.change.label + " (" + only.size + ")", "tk-secondary");
+    go.addEventListener("click", () => startPlan(c.change.kind, [c.device, pick ? pick.value : only.device]));
+    if (pick) box.append(pick);
+    box.append(go);
+    return box;
 }
 
 function drawShareCards(cards) {
@@ -703,6 +744,244 @@ function drawSummary(model) {
           (model.tolerated >= 2 ? "survives two drive failures"
               : model.tolerated === 1 ? "survives one drive failure" : "not protected against a drive failure");
     document.getElementById("tk-summary").textContent = text;
+}
+
+// --- guided changes: set up, add, replace, rebuild ---------------------------
+//
+// The engine makes a plan; the page shows it in words with the exact
+// commands one click away; the person types the name of every drive it
+// erases; Execute goes through Cockpit's administrative access, and polkit
+// asks for the admin password. A plan not run is discarded.
+
+let change = null;  // {kind, args, planPath, props, noUps}
+
+function changeHeading(text) {
+    const h = el("h2", "", text);
+    h.id = "change-h";
+    return h;
+}
+
+function showChange(...children) {
+    const panel = document.getElementById("tk-change");
+    panel.hidden = false;
+    panel.replaceChildren(...children);
+}
+
+function closeChange(discard) {
+    if (change && change.planPath && discard) {
+        admin.call(change.planPath, PLAN, "Discard", []).catch(() => {});
+    }
+    change = null;
+    const panel = document.getElementById("tk-change");
+    panel.hidden = true;
+    panel.replaceChildren();
+}
+
+function openChange(action) {
+    if (action.op === "setup") openSetup();
+    else if (action.op === "plan") startPlan(action.kind, action.args);
+}
+
+function openSetup() {
+    closeChange(true);
+    const rows = S.setupChoices(S.read(properties(manager)));
+    const list = el("fieldset", "tk-choice");
+    list.append(el("legend", "", "Drives to use"));
+    const boxes = [];
+    for (const r of rows) {
+        const option = el("label", "tk-radio tk-drive-choice");
+        const box = el("input");
+        box.type = "checkbox";
+        box.value = r.device;
+        box.checked = r.checked;
+        box.disabled = !r.usable;
+        boxes.push(box);
+        const words = el("span", "tk-file-name");
+        words.append(el("strong", "", r.size + " drive"),
+                     document.createTextNode(" · " + [r.name, r.device].filter(Boolean).join(" · ")));
+        option.append(box, words, el("span", "tk-pill tk-tone-" + r.tone, r.stateText));
+        list.append(option);
+        for (const line of r.lines) list.append(el("p", "tk-small tk-muted tk-file-note", line));
+    }
+    if (!rows.length) {
+        list.append(el("p", "tk-muted", "No drives are connected that could hold a pool. " +
+            "Connect one and it appears here."));
+    }
+    const preview = el("p", "tk-muted");
+    const next = button("Review the plan");
+    next.type = "submit";
+    const chosen = () => boxes.filter(b => b.checked && !b.disabled).map(b => b.value);
+    const update = () => {
+        const p = S.setupPreview(chosen().length);
+        preview.textContent = p.text;
+        next.disabled = !p.ok;
+    };
+    for (const b of boxes) b.addEventListener("change", update);
+    update();
+    const cancel = button("Cancel", "tk-secondary");
+    cancel.addEventListener("click", () => closeChange(true));
+    const actions = el("div", "tk-actions");
+    actions.append(next, cancel, el("span", "tk-muted tk-small", "Nothing changes until you've seen the plan."));
+    const form = el("form");
+    form.noValidate = true;
+    form.append(list, preview, actions);
+    form.addEventListener("submit", event => {
+        event.preventDefault();
+        startPlan("create", chosen());
+    });
+    showChange(changeHeading("Set up your storage pool"), form);
+}
+
+function planProperties(path) {
+    return admin.call(path, "org.freedesktop.DBus.Properties", "GetAll", [PLAN], { type: "s" })
+        .then(([all]) => {
+            const out = {};
+            for (const [name, variant] of Object.entries(all)) out[name] = variant.v;
+            return out;
+        });
+}
+
+function startPlan(kind, args) {
+    closeChange(true);
+    const mine = { kind, args, planPath: "", props: null, noUps: false };
+    change = mine;
+    const title = S.planReview(kind, {}, S.read({})).title;
+    showChange(changeHeading(title), el("p", "tk-muted", "Working out the plan…"));
+    document.getElementById("tk-change").scrollIntoView({ block: "start" });
+    const [method, signature, callArgs] = S.planCall(kind, args);
+    admin.call(ROOT, MANAGER, method, callArgs, { type: signature })
+        .then(([path]) => {
+            if (change !== mine) {  // closed meanwhile
+                admin.call(path, PLAN, "Discard", []).catch(() => {});
+                return null;
+            }
+            mine.planPath = path;
+            return planProperties(path);
+        })
+        .then(props => {
+            if (!props || change !== mine) return;
+            mine.props = props;
+            drawReview(null, "");
+        })
+        .catch(error => {
+            if (change === mine) drawPlanFailed(title, S.planError(error));
+        });
+}
+
+function drawPlanFailed(title, problem) {
+    const failure = el("p", "tk-error", problem.text);
+    const close = button("Close", "tk-secondary");
+    close.addEventListener("click", () => closeChange(true));
+    const actions = el("div", "tk-actions");
+    if (problem.fix === "replan") {
+        const again = button(problem.fixLabel);
+        again.addEventListener("click", () => startPlan(change.kind, change.args));
+        actions.append(again);
+    }
+    actions.append(close);
+    showChange(changeHeading(title), failure, actions);
+}
+
+function drawReview(problem, typedText) {
+    const model = S.read(properties(manager));
+    const r = S.planReview(change.kind, change.props, model);
+    const parts = [changeHeading(r.title)];
+
+    const outcome = el("div", "tk-outcome");
+    if (r.before) outcome.append(el("p", "", r.before));
+    outcome.append(el("p", "tk-after", r.after));
+    parts.push(outcome);
+
+    if (r.warnings.length) {
+        const warn = el("div", "tk-trust tk-tone-warning");
+        warn.append(el("strong", "", "Before you go ahead"));
+        const list = el("ul");
+        for (const w of r.warnings) list.append(el("li", "", w));
+        warn.append(list);
+        parts.push(warn);
+    }
+
+    const steps = el("ol", "tk-steps");
+    for (const step of r.steps) {
+        const item = el("li");
+        item.append(el("strong", "", step.title));
+        if (step.note) item.append(el("p", "tk-muted tk-small", step.note));
+        steps.append(item);
+    }
+    const commands = el("details", "tk-commands");
+    commands.append(el("summary", "", "Show the exact commands"),
+                    el("pre", "", r.steps.map((step, i) =>
+                        "# " + (i + 1) + ". " + step.title + "\n" + step.commands.join("\n")).join("\n\n")));
+    parts.push(el("h3", "", "What will happen"), steps, commands, el("p", "tk-muted", r.while));
+
+    const form = el("form");
+    form.noValidate = true;
+    const typed = el("input");
+    typed.id = "tk-change-confirm";
+    typed.autocomplete = "off";
+    typed.spellcheck = false;
+    typed.value = typedText;
+    if (r.erases.length) {
+        const erase = el("div", "tk-erase");
+        erase.append(el("strong", "", r.erases.length === 1 ? "This drive will be erased" : "These drives will be erased"));
+        const list = el("ul");
+        for (const e of r.erases) list.append(el("li", "", e.text));
+        erase.append(list);
+        form.append(erase, field(r.confirm, typed).wrap);
+    }
+    const failure = el("p", "tk-error", problem ? problem.text : "");
+    failure.hidden = !problem;
+    // After a refusal with a fix, the fix is the way forward (Execute
+    // again would only be refused again); it still needs the names typed,
+    // except "Make a new plan", which erases nothing.
+    const fix = problem && problem.fix ? problem.fix : "";
+    const go = button(fix ? problem.fixLabel : r.go, fix === "replan" ? "" : "tk-danger");
+    go.type = "submit";
+    const ready = () => fix === "replan" || S.confirmMatches(typed.value, r.erases);
+    go.disabled = !ready();
+    typed.addEventListener("input", () => { go.disabled = !ready(); });
+    const cancel = button("Don't do it", "tk-secondary");
+    cancel.addEventListener("click", () => closeChange(true));
+    const actions = el("div", "tk-actions");
+    actions.append(go, cancel, el("span", "tk-muted tk-small", "Cockpit asks for the admin password if it needs to."));
+    form.append(failure, actions);
+    form.addEventListener("submit", event => {
+        event.preventDefault();
+        if (!ready()) return;
+        if (fix) applyFix(fix, typed.value);
+        else execute(typed.value);
+    });
+    parts.push(form);
+    showChange(...parts);
+    if (r.erases.length) typed.focus();
+}
+
+function applyFix(fix, typedText) {
+    if (fix === "no-ups") {
+        change.noUps = true;
+        execute(typedText);
+    } else if (fix === "backup") {
+        admin.call(ROOT, MANAGER, "ConfirmBackup", [])
+            .then(() => execute(typedText))
+            .catch(error => drawReview(S.planError(error), typedText));
+    } else if (fix === "replan") {
+        startPlan(change.kind, change.args);
+    }
+}
+
+function execute(typedText) {
+    const mine = change;
+    for (const b of document.querySelectorAll("#tk-change button")) b.disabled = true;
+    admin.call(mine.planPath, PLAN, "Execute", [mine.props.Digest, S.executeOptions(typedText, mine.noUps)],
+               { type: "sa{sv}" })
+        .then(() => {
+            mine.planPath = "";  // run, not to be discarded
+            if (change === mine) closeChange(false);
+            window.scrollTo(0, 0);  // the banner follows the job from here
+        })
+        .catch(error => {
+            if (change === mine) drawReview(S.planError(error), typedText);
+        });
 }
 
 // --- the engine -------------------------------------------------------------

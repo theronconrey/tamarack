@@ -4,8 +4,9 @@
 # The Cockpit page on a real pool: Cockpit lists the package, an ordinary
 # user (as the page runs) can read every property it shows, and the page's
 # own logic, fed those properties, says the pool is protected and fills the
-# Drives, Shares and Activity tabs. Shares are created, changed and removed
-# with the exact requests the page sends.
+# Drives, Shares and Activity tabs. Shares are created, changed and removed,
+# and a plugged-in drive's add is planned and reviewed, with the exact
+# requests the page sends.
 . "$(dirname "$0")/lib.sh"
 trap cleanup EXIT
 
@@ -153,7 +154,7 @@ timeout 40 gdbus monitor --system --dest io.github.theronconrey.Tamarack1 > "$mo
 monitor=$!
 sleep 2
 pool=("${DRIVES[@]}")
-make_file_drives 1024
+make_file_drives 3072  # as large as the pool's drives, so a plan can add it
 plugged=${DRIVES[0]}
 DRIVES=("${pool[@]}" "$plugged")  # cleanup wipes every drive this test made
 for _ in $(seq 30); do
@@ -183,4 +184,65 @@ import json, sys
 found = [c for c in json.load(sys.stdin) if c["device"] == sys.argv[1]]
 assert found and found[0]["verdict"] in ("suggest", "warn"), found
 ' "$plugged" || { echo "$candidates" >&2; fail "$plugged is not in Candidates as a drive that may join"; }
+# Adding it from the page: the page's own plan request, its review of the
+# engine's real plan, then Execute with the page's options. With no UPS in
+# the VM and no backup confirmed, the engine must refuse both times and run
+# nothing, with the error names the page turns into its two fixes.
+page_plan() { node "$HERE/page-plan.js" "$@"; }
+plan_json=$(page_plan call add "$plugged" | python3 -c '
+import json, sys
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+method, signature, args = json.load(sys.stdin)
+bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+def call(path, iface, name, params):
+    return bus.call_sync("io.github.theronconrey.Tamarack1", path, iface, name, params,
+                         None, 0, 60_000, None).unpack()
+(path,) = call("/io/github/theronconrey/Tamarack1", "io.github.theronconrey.Tamarack1.Manager",
+               method, GLib.Variant("(" + signature + ")", tuple(args)))
+(plan,) = call(path, "org.freedesktop.DBus.Properties", "GetAll",
+               GLib.Variant("(s)", ("io.github.theronconrey.Tamarack1.Plan",)))
+(manager,) = call("/io/github/theronconrey/Tamarack1", "org.freedesktop.DBus.Properties", "GetAll",
+                  GLib.Variant("(s)", ("io.github.theronconrey.Tamarack1.Manager",)))
+print(json.dumps({"path": path, "plan": plan, "manager": manager}))
+') || fail "the page's add request was refused"
+plan_path=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["path"])' <<< "$plan_json")
+page_plan review add <<< "$plan_json" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+plugged = sys.argv[1]
+assert r["title"] == "Add a drive to your pool", r
+assert [e["device"] for e in r["erases"]] == [plugged], r["erases"]
+assert r["before"].startswith("Now: ") and r["after"].startswith("After: "), r
+assert r["steps"] and all(s["title"] and s["commands"] for s in r["steps"]), r["steps"]
+assert r["confirm"].endswith(plugged), r["confirm"]
+' "$plugged" || fail "the page can't review the engine's add plan"
+execute_as_page() {  # typed no_ups -> the D-Bus error name, or "ran"
+    page_plan options "$1" "$2" | python3 -c '
+import json, sys
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+path, digest = sys.argv[1], sys.argv[2]
+options = {k: GLib.Variant(v["t"], v["v"]) for k, v in json.load(sys.stdin).items()}
+try:
+    Gio.bus_get_sync(Gio.BusType.SYSTEM, None).call_sync(
+        "io.github.theronconrey.Tamarack1", path, "io.github.theronconrey.Tamarack1.Plan", "Execute",
+        GLib.Variant("(sa{sv})", (digest, options)), None, 0, 60_000, None)
+    print("ran")
+except GLib.Error as e:
+    print(Gio.DBusError.get_remote_error(e))
+' "$plan_path" "$(python3 -c 'import json,sys; print(json.load(sys.stdin)["plan"]["Digest"])' <<< "$plan_json")"
+}
+refused=$(execute_as_page "$plugged" false)
+[ "$(page_plan error "$refused" | python3 -c 'import json,sys; print(json.load(sys.stdin)["fix"])')" = no-ups ] \
+    || fail "with no UPS, Execute gave $refused, which the page doesn't offer to go ahead without a UPS for"
+refused=$(execute_as_page "$plugged" true)
+[ "$(page_plan error "$refused" | python3 -c 'import json,sys; print(json.load(sys.stdin)["fix"])')" = backup ] \
+    || fail "with no backup confirmed, Execute gave $refused, which the page doesn't ask for a backup for"
+gdbus call --system --dest io.github.theronconrey.Tamarack1 --object-path "$plan_path" \
+    --method io.github.theronconrey.Tamarack1.Plan.Discard >/dev/null || fail "Discard failed"
+[ "$(drive tolerated)" = 1 ] || fail "the pool changed"
+[ "$(lsblk -n -o NAME "$plugged" | wc -l)" -eq 1 ] || fail "a refused plan partitioned $plugged"
 check_avc

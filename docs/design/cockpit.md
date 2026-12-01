@@ -3,11 +3,11 @@
 # Tamarack in Cockpit: design
 
 Status: **the Overview and the Drives, Shares, Snapshots and Activity tabs
-are built**
-(`data/cockpit/tamarack/`, package `tamarack-cockpit`). The changes made
-from the page so far are to shares, the snapshot schedule, restoring from a
-snapshot, and continuing or cancelling a paused job; other changes are still made with `tamarack engine`;
-the guided flows come one at a time.
+are built**, and so are the guided changes: setting up the pool, adding a
+drive, replacing one and rebuilding onto a new one
+(`data/cockpit/tamarack/`, package `tamarack-cockpit`). The page also
+changes shares, the snapshot schedule, restores from a snapshot, and
+continues or cancels a paused job. The Advanced view is still to come.
 
 ## Who it is for
 
@@ -142,10 +142,46 @@ later.
 under node in CI, and the `cockpit` VM test feeds it a real pool's
 properties, read as an ordinary user.
 
+## Guided changes (built)
+
+Setting up the pool, adding a drive, replacing one and rebuilding onto a
+new one all go the same way, in one panel under the banner:
+
+1. **Start.** With no pool, the banner's "Set up storage" lists the
+   connected drives as the engine judged them (`Candidates`): the ones it
+   suggests start ticked, ones with warnings can be ticked, ones it refuses
+   are shown with the reason and can't be. One line says what the number
+   of drives means for protection. A new drive's banner offers "Add it to
+   the pool", and each usable drive under Other drives has "Add to the
+   pool". A pool drive's card offers "Replace with another drive" onto a
+   connected drive at least as large, and a missing drive's card (and the
+   failed-drive banner, when such a drive is connected) "Rebuild onto it".
+2. **The plan.** The engine makes it (`PlanCreate`, `PlanAdd`,
+   `PlanReplace`, `PlanRebuild`; polkit `…tamarack.read`), and the page
+   shows it in words: space for your files and protection now and after,
+   the engine's warnings under "Before you go ahead", each step with its
+   note, and "Show the exact commands" with every command as it will run.
+   One line says what to expect while it runs.
+3. **Confirm.** The drives to be erased are listed by size, model and
+   name; the button stays off until the person has typed exactly those
+   names (`/dev/sde`). "Don't do it" discards the plan.
+4. **Run.** `Execute` goes through Cockpit's administrative access, and
+   polkit asks for the admin password (`…tamarack.create`, `add-drive`,
+   `replace-drive`). From there the banner follows the job.
+
+When the engine refuses, the page says why and offers the one thing that
+lets it go ahead: no UPS connected ("Go ahead without a UPS", which sends
+`no-ups`), no backup confirmed in the last 7 days ("I have a recent
+backup", `ConfirmBackup`), or the pool or a drive changed since the plan was
+made ("Make a new plan"). Anything else is said in words. The VM test plans
+adding a plugged-in drive with the page's own request, reviews the engine's
+real plan with the page's code, and checks that Execute with the page's
+options is refused for the UPS and then the backup, with the error names
+the page turns into those two offers, before discarding the plan.
+
 ## Still to build
 
-The Advanced view; then the guided flows (add, replace, rebuild),
-each a plan reviewed on the page before polkit asks for the password.
+The Advanced view: layers, md arrays, SMART, and the recovery guide.
 Mockups of all of these, and the ideas taken from Drobo's dashboard (the
 box as the interface, a small vocabulary of states tied to physical
 actions, honest capacity, long jobs that set expectations), are in the
