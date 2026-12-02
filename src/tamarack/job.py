@@ -11,6 +11,13 @@ Every record is durable before the action it describes, and the state used
 for decisions is the journal replayed, so a job continues exactly where the
 journal says it stopped. The resume rules for a command cut off mid-run are
 in ``recovery``.
+
+Two callables from the engine decide whether work may go on. The ``gate``
+runs between steps (drives, battery, a cancel request). The ``check`` runs
+before every command that can change anything, including the one a power
+cut interrupted and the rest of its step: after a reboot ``/dev/sdb`` may
+be another drive, and no command may reach it. Either one pauses the job
+by returning a reason.
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ class Resolution(StrEnum):
 
     DONE = "done"  # they checked: it took effect
     RERUN = "rerun"  # they checked: run it again
+    ABANDON = "abandon"  # it cannot go on: end the job as failed, where it stands
 
 
 @dataclass(frozen=True)
@@ -51,7 +59,8 @@ class Report:
     message: str = ""
 
 
-# Called before each step with its number; returns a reason to pause, or None.
+# Called with a step number; returns a reason to pause, or None. The gate is
+# called before each step, the check before each command of the step.
 Gate = Callable[[int], str | None]
 Clock = Callable[[], str]
 # Called with each record once it is durable, and the job's state after it.
@@ -82,6 +91,7 @@ def start(
     gate: Gate | None = None,
     now: Clock = utc_now,
     observer: Observer | None = None,
+    check: Gate | None = None,
 ) -> Report:
     """Run a reviewed plan from its first step."""
     validate_document(doc)
@@ -90,7 +100,7 @@ def start(
         state = replay([first])
         if observer is not None:
             observer(first, state)
-        job = _Job(state, writer, runner, gate, now, observer)
+        job = _Job(state, writer, runner, gate, now, observer, check)
         return job.run()
 
 
@@ -103,12 +113,19 @@ def resume(
     resolution: Resolution | None = None,
     now: Clock = utc_now,
     observer: Observer | None = None,
+    check: Gate | None = None,
 ) -> Report:
     """Continue a job from its journal.
 
     Without ``authorized`` (no admin has called Resume) the only thing done is
     re-attaching to an interrupted ``mdadm --wait``, which the kernel is
-    finishing anyway; the job then pauses for Resume.
+    finishing anyway; the job then pauses for Resume. That wait names an md
+    array, never a drive, so it alone runs without the ``check``.
+
+    ``Resolution.ABANDON`` ends the job as failed where it stands, running
+    nothing: the way out when a job can neither go on (its drives are no
+    longer where the plan expects them) nor be cancelled (it is inside a
+    step).
     """
     state = load(path)
     if state.ended:
@@ -117,18 +134,26 @@ def resume(
         raise JournalError(f"job {state.job_id}: plan does not match its digest")
     validate_document(state.plan)
     with JournalWriter.reopen(path) as writer:
-        job = _Job(state, writer, runner, gate, now, observer)
+        job = _Job(state, writer, runner, gate, now, observer, check)
         if state.failed:
             return job.end("failed", state.message)
         if not authorized:
             if state.in_doubt and job.is_wait(state.step, state.cmd):
-                if (report := job.run_command()) is not None:
+                if (report := job.run_command(checked=False)) is not None:
                     return report
                 return job.pause("the resync or reshape finished; waiting for Resume")
             return Report("paused", state.step, state.message or "waiting for Resume")
+        why = state.message
         job.write({"t": "resume", "authorized": True, "at": now()})
-        if state.in_doubt and (report := job.settle(resolution)) is not None:
-            return report
+        if resolution is Resolution.ABANDON:
+            message = f"given up at step {state.step} by an administrator"
+            return job.end("failed", f"{message}: {why}" if why else message)
+        if state.in_doubt:
+            # Before the probe or rerun that settles the cut-off command.
+            if check is not None and (reason := check(state.step)):
+                return job.pause(reason)
+            if (report := job.settle(resolution)) is not None:
+                return report
         return job.run()
 
 
@@ -158,6 +183,7 @@ class _Job:
         gate: Gate | None,
         now: Clock,
         observer: Observer | None = None,
+        check: Gate | None = None,
     ) -> None:
         self.state, self.writer, self.runner, self.gate, self.now = (
             state,
@@ -167,6 +193,7 @@ class _Job:
             now,
         )
         self.observer = observer
+        self.check = check
 
     def write(self, record: dict[str, Any]) -> None:
         """Make the record durable, then advance the state by it."""
@@ -195,11 +222,18 @@ class _Job:
             self.write({"t": "step-end", "step": s.step})
         return self.end("completed", "")
 
-    def run_command(self) -> Report | None:
-        """Run the current command; a Report means the job stopped."""
+    def run_command(self, checked: bool = True) -> Report | None:
+        """Run the current command; a Report means the job stopped.
+
+        The check comes first, before the command is even recorded as
+        started, so a refusal leaves the journal as it was: nothing new in
+        doubt, and the next Resume asks the same question again.
+        """
         s = self.state
         step, cmd = s.step, s.cmd
         command = self.command(step, cmd)
+        if checked and self.check is not None and (reason := self.check(step)):
+            return self.pause(reason)
         self.write({"t": "cmd-start", "step": step, "cmd": cmd, "argv": list(command.argv)})
         try:
             result = self.runner.run(command.argv)
