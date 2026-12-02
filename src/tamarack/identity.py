@@ -4,9 +4,9 @@
 ``/dev/sdb`` can name a different drive after a reboot or a re-plug. Plans
 therefore record each drive's identity, taken by the engine from UDisks2:
 ``wwn:`` plus the drive's World Wide Name when it has one, otherwise
-``serial:`` plus its serial number. Before every step the engine looks the
+``serial:`` plus its serial number. Before every command the engine looks the
 paths up again and calls ``verify`` with what it sees; any drive that is
-missing or now has a different identity stops the job.
+missing or now has a different identity pauses the job before the command.
 
 Nothing here talks to UDisks2. This module checks values handed to it.
 """

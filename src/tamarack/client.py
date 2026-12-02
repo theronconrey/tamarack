@@ -353,6 +353,12 @@ def add_parser(sub: Any) -> None:
     group = p.add_mutually_exclusive_group()
     group.add_argument("--done", action="store_true", help="the command in doubt took effect")
     group.add_argument("--rerun", action="store_true", help="run the command in doubt again")
+    group.add_argument(
+        "--abandon",
+        action="store_true",
+        help="give the job up where it stands, as failed (when it can neither go on "
+        "nor be cancelled)",
+    )
     p = commands.add_parser("cancel", help="cancel a paused job between steps")
     p.add_argument("job", metavar="JOB")
 
@@ -402,8 +408,11 @@ def run(
     job = job_path(args.job)
     if command == "resume":
         options = {}
-        if args.done or args.rerun:
-            options["resolution"] = engine.variant("s", "done" if args.done else "rerun")
+        resolution = "done" if args.done else "rerun" if args.rerun else ""
+        if args.abandon:
+            resolution = "abandon"
+        if resolution:
+            options["resolution"] = engine.variant("s", resolution)
         with polkit_agent():
             engine.call(job, JOB, "Resume", "(a{sv})", options)
         return 0 if follow(engine, job, out) == "completed" else 1

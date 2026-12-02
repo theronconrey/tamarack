@@ -241,8 +241,13 @@
          next step) or paused between steps -->
     <property name="CanCancel" type="b" access="read"/>
 
-    <!-- options: "resolution" (s), "done" or "rerun", for a command that was
-         cut off and cannot be checked automatically (see Message) -->
+    <!-- options: "resolution" (s): "done" or "rerun", for a command that was
+         cut off and cannot be checked automatically (see Message); or
+         "abandon", to end the job as failed where it stands, running
+         nothing, when it can neither go on nor be cancelled (inside a step,
+         with its drives no longer where the plan expects them).
+         Fails with DriveChanged, starting nothing, when a drive the job
+         needs is missing or its path now names another drive. -->
     <method name="Resume">
       <annotation name="io.github.theronconrey.Tamarack1.PolkitAction"
                   value="io.github.theronconrey.tamarack.resume"/>

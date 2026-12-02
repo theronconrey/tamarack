@@ -160,7 +160,7 @@ can record each drive's identity: `wwn:` plus its World Wide Name, or
 `serial:` plus its serial number. The engine will read these from UDisks2; on
 the command line, give them with `--id` for listed drives and `--new-id` for
 the drive being added or swapped in. Layout files keep them. The engine reads
-them from UDisks2 and checks them again before every step.
+them from UDisks2 and checks them again before every command.
 
 `--review` prints the plan exactly as it will be approved: every drive and its
 role (`erase`, `keep`, `leave`, `failed`), every command as an argument list,
@@ -253,6 +253,7 @@ tamarack engine confirm-backup                # needed before add, replace, rebu
 tamarack engine add /dev/disk/by-id/ata-…     # type the drive to confirm, then
                                               # polkit asks for the admin password
 tamarack engine resume 3 [--done|--rerun]     # after a pause or a power cut
+tamarack engine resume 3 --abandon            # give up a job that can't go on
 tamarack engine snapshots --keep 24 7 4 6     # hourly daily weekly monthly; or --off
 tamarack engine share set media --client 192.168.1.0/24 --read-only   # NFSv4 share
 ```

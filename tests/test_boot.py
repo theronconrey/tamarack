@@ -87,3 +87,16 @@ def test_udisks_partition_uuids() -> None:
     objects = udisks()
     objects["/org/freedesktop/UDisks2/block_devices/sda1"][P]["UUID"] = UUID.format(1)
     assert find_partition_uuids(objects, "/dev/sda") == {1: UUID.format(1)}
+
+
+def test_a_path_that_names_another_drive_leaves_the_file_alone(tmp_path: Path) -> None:
+    # After names move, /dev/sdb's partitions belong to a different drive:
+    # its UUIDs must not be written under this pool drive's mapping names.
+    e = run_engine(tmp_path, ["/dev/sda", "/dev/sdb"])
+    tab = Path(e.root) / "etc" / "integritytab"
+    tab.parent.mkdir(parents=True, exist_ok=True)
+    e.sync_boot()
+    before = tab.read_text()
+    drives = e.drives.drives  # type: ignore[attr-defined]
+    drives["/dev/sdb"], drives["/dev/sdc"] = drives["/dev/sdc"], drives["/dev/sdb"]
+    assert e.sync_boot() is False and tab.read_text() == before

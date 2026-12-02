@@ -70,6 +70,23 @@ def test_create_runs_and_follows_the_job(h: Harness) -> None:
     assert "Pool: 2 drives" in text and "survives 1 drive failure" in text
 
 
+def test_abandon_ends_a_job_stopped_inside_a_step(h: Harness) -> None:
+    from tamarack.job import Result
+
+    # The first command is stopped by a signal: the job pauses inside step 1.
+    first = ("parted", "--script", "/dev/sda", "mklabel", "gpt")
+    h.service.engine.runner.results[first] = Result(-15)  # type: ignore[union-attr]
+    code, text = run(h, ["create", "/dev/sda", "/dev/sdb", "--no-ups"], typed="/dev/sda /dev/sdb")
+    assert code == 1 and "[paused]" in text
+    with pytest.raises(client.ClientError):
+        run(h, ["cancel", "1"])  # not between steps
+    code, text = run(h, ["resume", "1", "--abandon"])
+    assert code == 1 and "[failed]" in text and "given up at step 1" in text
+    assert h.service.engine.runner.calls == [first]  # type: ignore[union-attr]
+    code, text = run(h, ["status"])
+    assert "idle" in text
+
+
 def test_engine_refusals_are_plain_messages(h: Harness) -> None:
     with pytest.raises(client.ClientError, match="NoUps"):
         run(h, ["create", "/dev/sda"], typed="/dev/sda")

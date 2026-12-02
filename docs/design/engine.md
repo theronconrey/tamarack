@@ -157,7 +157,7 @@ formats), `mdadm --add`s each member back and waits: without a bitmap (PPL)
 md copies that member's part of every stripe from the other drives, so
 nothing the drive held is trusted until rewritten. A new path updates the
 layout and the tk-meta records. Only with execution on, no other job, and
-not on battery; the drive's identity is checked before every step as in any
+not on battery; the drive's identity is checked before every command as in any
 job. The VM test `returning` pulls a drive from the running pool and finds
 it again with a SCSI rescan.
 
@@ -210,7 +210,7 @@ Destructive actions use `auth_admin`, not `auth_admin_keep`: every change
 asks for the admin password again. Each check passes polkit the plan's
 `Erases` list as a detail, so the authentication dialog names the drives.
 
-## 5. Safety checks at Execute (and before every step)
+## 5. Safety checks at Execute (and before every step and command)
 
 `Execute` refuses, with a specific error, when:
 
@@ -229,7 +229,32 @@ asks for the admin password again. Each check passes polkit the plan's
 
 Before each step the job checks again that the UPS is not on battery and
 that every drive it needs is present with the recorded identity; if not, it
-**pauses** between steps rather than failing. A drive being replaced is
+**pauses** between steps rather than failing.
+
+**The drives are checked again before every command**, not only between
+steps (since Dec 2026). A step can run for hours, and after a power cut
+inside a step the rest of that step used to run unchecked: `/dev/sdb` can
+name another drive after the reboot, and step 1 of a create plan is
+`parted mklabel`. Now the check comes before each command is recorded as
+started, before the probe or rerun that settles a command a power cut
+interrupted, and at `Job.Resume` itself, which fails with `DriveChanged`
+instead of starting. The one exception is the unauthorized re-attach to an
+interrupted `mdadm --wait`, which names an array, not a drive. Battery and
+cancel stay between steps: stopping half-way through partitioning for
+either helps nobody.
+
+A job paused inside a step cannot be cancelled (cancel is only between
+steps), and if its drives never return to the names the plan holds it
+cannot go on either. `Job.Resume` with `resolution` `abandon` (`tamarack
+engine resume N --abandon`) ends such a job as failed where it stands,
+running nothing, so that planning is possible again; like any failed job, a
+person then looks at what it left. Plans hold kernel names today; holding
+paths that stay with the drive would remove most of these stops and is the
+next change here.
+
+`sync_boot` makes the same check before it writes `/etc/integritytab`: a
+path that now names another drive leaves the file as it was, so one
+drive's partitions never get another's mapping names. A drive being replaced is
 needed only until the "Take the old drive out of the pool" step (called
 "Retire the old drive" before Dec 2026; both are recognized), after which it may be
 pulled. Degraded arrays are not re-checked between steps: each plan's own
@@ -424,8 +449,9 @@ exported as **paused** with the step where it stopped. Resume rules:
 | Interrupted at | What happens |
 | --- | --- |
 | Between steps | Waits for `Job.Resume` (admin), then continues with the next step. |
+| Between two commands of a step (the drive check stopped it) | Waits for `Job.Resume`, then continues with the next command. No cancel; `abandon` if it can't go on. |
 | Inside a `mdadm --wait` | The kernel resumes the resync or reshape by itself; the engine re-attaches and keeps reporting progress, no authorization needed. |
-| Inside any other command | Waits for `Job.Resume`. Each remaining command's `already_done` check decides whether it reran; a command with no check is never rerun automatically, and the job reports which one needs a human. |
+| Inside any other command | Waits for `Job.Resume`, which checks the drives first. Each remaining command's `already_done` check decides whether it reran; a command with no check is never rerun automatically, and the job reports which one needs a human. |
 
 Journals are kept after completion (they are the audit trail) and pruned
 after 90 days.
