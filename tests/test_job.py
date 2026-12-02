@@ -190,6 +190,147 @@ def test_power_cut_at_every_command(tmp_path: Path, name: str, cut_at: int) -> N
     assert load(path).result == "completed"
 
 
+@pytest.mark.parametrize(("name", "cut_at"), cases())
+def test_after_a_power_cut_nothing_runs_until_the_check_passes(
+    tmp_path: Path, name: str, cut_at: int
+) -> None:
+    """The drives moved while the power was off: not one command, not even a probe."""
+    doc = PLANS[name]()
+    planned = commands(doc)
+    path = str(tmp_path / "1.jsonl")
+    with pytest.raises(PowerCut):
+        run_fresh(tmp_path, doc, FakeRunner(cut=lambda i, a: i == cut_at))
+    refused = FakeRunner()
+    for resolution in (None, Resolution.RERUN):
+        report = resume(
+            path,
+            refused,
+            authorized=True,
+            resolution=resolution,
+            now=clock,
+            check=lambda n: "/dev/sdb is now another drive",
+        )
+        assert report.state == "paused" and "another drive" in report.message
+    assert refused.calls == []
+    state = load(path)
+    assert state.in_doubt and not state.ended  # as the power cut left it
+    # The drives are back: the job finishes exactly as it would have.
+    flat = [c for step in doc["steps"] for c in step["commands"]]
+    rule = rule_for(cmd(*planned[cut_at], tolerate_failure=flat[cut_at]["tolerate_failure"]))
+    after = FakeRunner({rule.probe: Result(1)} if rule.probe else {})
+    resolution = Resolution.RERUN if rule.resume is Resume.ASK else None
+    report = resume(
+        path, after, authorized=True, resolution=resolution, now=clock, check=lambda n: None
+    )
+    assert report.state == "completed"
+    expected = planned[cut_at:]
+    assert after.calls == ([rule.probe, *expected] if rule.probe else expected)
+
+
+@pytest.mark.parametrize("name", sorted(PLANS))
+def test_the_check_runs_before_every_command(tmp_path: Path, name: str) -> None:
+    doc = PLANS[name]()
+    planned = commands(doc)
+    runner = FakeRunner()
+    seen: list[tuple[int, int]] = []  # (step asked about, commands run so far)
+
+    def check(step: int) -> str | None:
+        seen.append((step, len(runner.calls)))
+        return None
+
+    assert run_fresh(tmp_path, doc, runner, check=check).state == "completed"
+    assert [ran for _, ran in seen] == list(range(len(planned)))
+    steps = [n for n, step in enumerate(doc["steps"], start=1) for _ in step["commands"]]
+    assert [step for step, _ in seen] == steps
+
+
+def test_a_drive_that_moves_mid_step_pauses_before_the_next_command(tmp_path: Path) -> None:
+    doc = PLANS["create"]()
+    planned = commands(doc)
+    assert len(doc["steps"][0]["commands"]) > 3  # the cut is inside step 1
+    runner = FakeRunner()
+    path = str(tmp_path / "1.jsonl")
+    report = run_fresh(
+        tmp_path, doc, runner, check=lambda n: "moved" if len(runner.calls) == 2 else None
+    )
+    assert report.state == "paused" and report.message == "moved"
+    assert runner.calls == planned[:2]
+    state = load(path)
+    assert state.step_open and not state.in_doubt and state.cmd == 2
+    with pytest.raises(JournalError, match="between steps"):
+        cancel(path, now=clock)
+    rest = FakeRunner()
+    assert resume(path, rest, authorized=True, now=clock, check=lambda n: None).state == "completed"
+    assert rest.calls == planned[2:]
+
+
+def test_a_rerun_the_admin_asked_for_is_still_checked(tmp_path: Path) -> None:
+    doc = PLANS["add-3-4"]()
+    planned = commands(doc)
+    ask = next(i for i, a in enumerate(planned) if rule_for(cmd(*a)).resume is Resume.ASK)
+    path = str(tmp_path / "1.jsonl")
+    with pytest.raises(PowerCut):
+        run_fresh(tmp_path, doc, FakeRunner(cut=lambda i, a: i == ask))
+    answers = iter([None, "moved"])  # passes when resume begins, then the drive goes
+    runner = FakeRunner()
+    report = resume(
+        path,
+        runner,
+        authorized=True,
+        resolution=Resolution.RERUN,
+        now=clock,
+        check=lambda n: next(answers),
+    )
+    assert report.state == "paused" and runner.calls == []
+    assert load(path).in_doubt
+    # Asked again, as if nothing had been answered.
+    report = resume(path, runner, authorized=True, now=clock, check=lambda n: None)
+    assert report.state == "paused" and "cannot be checked" in report.message
+
+
+@pytest.mark.parametrize("where", ["in doubt", "mid-step", "between steps"])
+def test_abandon_ends_a_job_that_cannot_go_on(tmp_path: Path, where: str) -> None:
+    doc = PLANS["create"]()
+    path = str(tmp_path / "1.jsonl")
+    if where == "in doubt":
+        with pytest.raises(PowerCut):
+            run_fresh(tmp_path, doc, FakeRunner(cut=lambda i, a: i == 1))
+    elif where == "mid-step":
+        runner = FakeRunner()
+        run_fresh(tmp_path, doc, runner, check=lambda n: "moved" if runner.calls else None)
+    else:
+        run_fresh(tmp_path, doc, FakeRunner(), gate=lambda n: "stop" if n == 2 else None)
+    nothing = FakeRunner()
+    report = resume(
+        path,
+        nothing,
+        authorized=True,
+        resolution=Resolution.ABANDON,
+        now=clock,
+        check=lambda n: "still moved",
+    )
+    assert report.state == "failed" and "given up at step" in report.message
+    assert nothing.calls == []
+    state = load(path)
+    assert state.ended and state.result == "failed"
+    with pytest.raises(JournalError, match="already ended"):
+        resume(path, nothing, authorized=True, now=clock)
+
+
+def test_the_unauthorized_wait_reattach_is_not_checked(tmp_path: Path) -> None:
+    # mdadm --wait names an array, not a drive, and the kernel is finishing
+    # the reshape whatever the engine does.
+    doc = PLANS["add-3-4"]()
+    planned = commands(doc)
+    wait = next(i for i, a in enumerate(planned) if a[:2] == ("mdadm", "--wait"))
+    path = str(tmp_path / "1.jsonl")
+    with pytest.raises(PowerCut):
+        run_fresh(tmp_path, doc, FakeRunner(cut=lambda i, a: i == wait))
+    runner = FakeRunner()
+    report = resume(path, runner, authorized=False, now=clock, check=lambda n: "moved")
+    assert report.state == "paused" and runner.calls == [planned[wait]]
+
+
 def test_a_probe_that_finds_the_work_done_skips_the_command(tmp_path: Path) -> None:
     doc = PLANS["create"]()
     planned = commands(doc)
