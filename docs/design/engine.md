@@ -510,7 +510,8 @@ The engine runs in its own domain, `tamarack_engine_t`, from the
 tool's existing Fedora domain (`mdadm_t`, `lvm_t`, `fsadm_t` and so on) rather
 than being granted the tool's permissions itself. Its own files are
 `tamarack_engine_exec_t` and `tamarack_var_lib_t`. The VM tests run
-**enforcing** and fail on any AVC denial.
+**enforcing** and fail on any AVC denial or SELinux error record
+(`SELINUX_ERR`, where a refused domain transition is reported).
 
 Status (step 6): the module is in [`selinux/`](../../selinux) and ships as
 the `tamarack-selinux` subpackage, which `tamarack-engine` pulls in wherever
@@ -669,7 +670,12 @@ Added after that:
 
 The whole matrix passes with SELinux enforcing (PR #22, Nov 23, 2026),
 and since PR #29 it includes a real reboot on file-backed drives: the pool
-comes back by itself, arrays under their own names.
+comes back by itself, arrays under their own names. Until PR #46 (Nov 30,
+2026) the tests' denial check matched nothing (`ausearch -ts` with a date
+in the wrong format, its errors hidden), so "enforcing and no denials" is
+only proven from #46 on; the first working check found one real denial,
+fixed there. It reads the audit log from a marker record each test writes,
+and counts `SELINUX_ERR` records as well as denials.
 
 **Three VMs in parallel.** Testing Farm runs each tmt plan on its own
 machine, at the same time, so the matrix is split into three plans in
