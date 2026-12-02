@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -241,7 +243,8 @@ def test_replace_checks_the_old_drive_is_the_one_in_the_layout(tmp_path: Path) -
 
 
 def test_rebuild_does_not_need_the_failed_drive(tmp_path: Path) -> None:
-    e = engine(tmp_path, ["/dev/sda", "/dev/sdb", "/dev/sdc"])
+    e = run_engine(tmp_path, ["/dev/sda", "/dev/sdb", "/dev/sdc"])
+    md_members(e, missing=["/dev/sdb"])
     del e.drives.drives["/dev/sdb"]  # type: ignore[attr-defined]
     plan = e.plan_rebuild("/dev/sdb", "/dev/sdd")
     assert plan.kind.value == "rebuild"
@@ -410,6 +413,62 @@ def healthy_sysfs(root: Path, layers: int) -> None:
         (root / "sys" / "block" / md / "md" / "degraded").write_text("0\n")
 
 
+def md_members(
+    e: Engine,
+    missing: Iterable[str] = (),
+    faulty: Iterable[str] = (),
+    spare: Iterable[str] = (),
+    inactive: Iterable[int] = (),
+) -> None:
+    """Write each layer's md members to the fake sysfs, replacing any there.
+
+    Every member is in sync except those on the drives named: ``missing``
+    (md no longer lists them), ``faulty`` (listed, marked faulty, as md
+    leaves a pulled drive) and ``spare`` (listed, still being rebuilt).
+    Layers in ``inactive`` are assembled but not running.
+    """
+    assert e.layout is not None
+    root = Path(e.root)
+    missing, faulty, spare = set(missing), set(faulty), set(spare)
+    for layer in e.layout.layers:
+        base = root / "sys" / "block" / f"md{127 - layer.index}" / "md"
+        for old in base.glob("dev-*"):
+            shutil.rmtree(old)
+        short = 0
+        for i, m in enumerate(layer.members):
+            device = e.layout.drives[m.drive].device
+            state = "faulty" if device in faulty else "spare" if device in spare else "in_sync"
+            short += state != "in_sync" or device in missing
+            if device in missing:
+                continue
+            dm = f"dm-{layer.index * 10 + i}"
+            (root / "sys" / "block" / dm / "dm").mkdir(parents=True, exist_ok=True)
+            (root / "sys" / "block" / dm / "dm" / "name").write_text(
+                f"tk-d{m.drive + 1}-p{m.partition}\n"
+            )
+            (base / f"dev-{dm}").mkdir()
+            (base / f"dev-{dm}" / "block").symlink_to(root / "sys" / "block" / dm)
+            (base / f"dev-{dm}" / "state").write_text(state + "\n")
+        (base / "degraded").write_text(f"{short}\n")
+        (base / "array_state").write_text("inactive\n" if layer.index in inactive else "clean\n")
+
+
+def attached(e: Engine, *devices: str) -> None:
+    """UDisks2 reports exactly these drives, each with its identity from DRIVES."""
+    fake: Any = e.drives
+    fake.drives = {d: fake.drives[d] for d in devices}
+    fake.verdicts = {
+        d: {
+            "device": d,
+            "verdict": "suggest",
+            "reasons": [],
+            "warnings": [],
+            "identity": fake.drives[d][1],
+        }
+        for d in devices
+    }
+
+
 def run_engine(tmp_path: Path, layout_of: list[str] | None = None, **kw: Any) -> Engine:
     state = tmp_path / "state"
     state.mkdir()
@@ -532,7 +591,7 @@ def test_degraded_arrays_block_everything_but_their_rebuild(tmp_path: Path) -> N
     e = run_engine(tmp_path, ["/dev/sda", "/dev/sdb", "/dev/sdc", "/dev/sdd"])
     e.confirm_backup()
     sysfs = Path(e.root) / "sys" / "block"
-    (sysfs / "md126" / "md" / "degraded").write_text("1\n")  # layer 1
+    md_members(e, missing=["/dev/sdb"])  # layer 1 is degraded; layer 2 is not on sdb
     drives = e.drives.drives  # type: ignore[attr-defined]
     drives["/dev/sde"] = (8 * TB, "wwn:0xe")
     upgrade = e.plan_replace("/dev/sda", "/dev/sde")
@@ -545,6 +604,102 @@ def test_degraded_arrays_block_everything_but_their_rebuild(tmp_path: Path) -> N
         e.execute(rebuild.id, rebuild.digest, opts(rebuild))
     (sysfs / "md125" / "md" / "degraded").write_text("0\n")
     assert e.execute(rebuild.id, rebuild.digest, opts(rebuild)).job_id == "1"
+
+
+FOUR = ["/dev/sda", "/dev/sdb", "/dev/sdc", "/dev/sdd"]  # layer 1: all; layer 2: sdc, sdd
+
+
+def rebuild_engine(tmp_path: Path) -> Engine:
+    e = run_engine(tmp_path, FOUR)
+    e.confirm_backup()
+    e.drives.drives["/dev/sde"] = (8 * TB, "wwn:0xe")  # type: ignore[attr-defined]
+    return e
+
+
+def test_rebuild_refuses_a_drive_other_than_the_one_md_lacks(tmp_path: Path) -> None:
+    # md kicked sdb; the owner names sda. Failing sda too would lose layer 1.
+    e = rebuild_engine(tmp_path)
+    md_members(e, faulty=["/dev/sdb"])
+    with pytest.raises(Degraded, match="without /dev/sdb.*Rebuild /dev/sdb instead"):
+        e.plan_rebuild("/dev/sda", "/dev/sde")
+    assert e.plan_rebuild("/dev/sdb", "/dev/sde").kind.value == "rebuild"
+
+
+def test_rebuild_refuses_a_drive_that_is_attached_and_in_sync(tmp_path: Path) -> None:
+    e = rebuild_engine(tmp_path)
+    md_members(e)
+    attached(e, *FOUR, "/dev/sde")
+    with pytest.raises(InvalidArgument, match="has not failed.*replace it"):
+        e.plan_rebuild("/dev/sdc", "/dev/sde")
+
+
+def test_rebuild_allows_a_pulled_drive_md_has_not_noticed(tmp_path: Path) -> None:
+    # Nothing has been written since the pull, so md still shows it in sync.
+    e = rebuild_engine(tmp_path)
+    md_members(e)
+    attached(e, "/dev/sda", "/dev/sdb", "/dev/sdd", "/dev/sde")
+    plan = e.plan_rebuild("/dev/sdc", "/dev/sde")
+    assert e.execute(plan.id, plan.digest, opts(plan)).job_id == "1"
+
+
+def test_rebuild_allows_an_attached_drive_md_failed_in_one_layer(tmp_path: Path) -> None:
+    # sdc is in both layers; md failed it in layer 1 only. It may go from both.
+    e = rebuild_engine(tmp_path)
+    md_members(e)
+    base = Path(e.root) / "sys" / "block" / "md126" / "md"
+    sdc = next(d for d in base.glob("dev-*") if "tk-d3-" in (d / "block/dm/name").read_text())
+    (sdc / "state").write_text("faulty\n")
+    (base / "degraded").write_text("1\n")
+    attached(e, *FOUR, "/dev/sde")
+    assert e.plan_rebuild("/dev/sdc", "/dev/sde").kind.value == "rebuild"
+
+
+def test_a_member_still_rebuilding_is_not_redundancy(tmp_path: Path) -> None:
+    e = rebuild_engine(tmp_path)
+    md_members(e, spare=["/dev/sdb"])
+    with pytest.raises(Degraded, match="without /dev/sdb"):
+        e.plan_rebuild("/dev/sda", "/dev/sde")
+
+
+def test_rebuild_refuses_a_layer_that_is_not_running(tmp_path: Path) -> None:
+    e = rebuild_engine(tmp_path)
+    md_members(e, missing=["/dev/sdb"], inactive=[1])
+    with pytest.raises(Degraded, match="layer 1 is not running"):
+        e.plan_rebuild("/dev/sdb", "/dev/sde")
+    shutil.rmtree(Path(e.root) / "sys" / "block" / "md126")  # not assembled at all
+    with pytest.raises(Degraded, match="layer 1 is not running"):
+        e.plan_rebuild("/dev/sdb", "/dev/sde")
+
+
+def test_rebuild_is_checked_again_at_execute(tmp_path: Path) -> None:
+    e = rebuild_engine(tmp_path)
+    md_members(e, faulty=["/dev/sdb"])
+    plan = e.plan_rebuild("/dev/sdb", "/dev/sde")
+    # Before Execute, sdb is re-added and sda drops out instead.
+    md_members(e, faulty=["/dev/sda"])
+    with pytest.raises(Degraded, match="without /dev/sda"):
+        e.execute(plan.id, plan.digest, opts(plan))
+    # Or sdb simply came back whole: nothing has failed any more.
+    md_members(e)
+    attached(e, *FOUR, "/dev/sde")
+    with pytest.raises(InvalidArgument, match="has not failed"):
+        e.execute(plan.id, plan.digest, opts(plan))
+    md_members(e, faulty=["/dev/sdb"])
+    assert e.execute(plan.id, plan.digest, opts(plan)).job_id == "1"
+
+
+def test_double_parity_layers_allow_a_second_rebuild_but_not_a_third(tmp_path: Path) -> None:
+    # The planners don't make RAID6 layouts yet; the rule must be ready for them.
+    e = rebuild_engine(tmp_path)
+    assert e.layout is not None
+    raid6 = e.layout.to_dict()
+    raid6["layers"][0]["level"] = "raid6"
+    six = Layout.from_dict(raid6)
+    e._layout = six
+    md_members(e, faulty=["/dev/sda", "/dev/sdb"])
+    assert e._rebuild_refusal(six, "/dev/sda") is None
+    assert e._rebuild_refusal(six, "/dev/sdb") is None
+    assert isinstance(e._rebuild_refusal(six, "/dev/sdc"), Degraded)
 
 
 def test_gate_pauses_for_battery_and_resume_finishes(tmp_path: Path) -> None:
