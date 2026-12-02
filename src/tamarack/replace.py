@@ -44,7 +44,10 @@ from .steps import (
 from .units import format_size
 
 NEW_SUFFIX = "-new"
-RETIRE_TITLE = "Retire the old drive"
+RETIRE_TITLE = "Take the old drive out of the pool"
+# Before Dec 2026 the step was "Retire the old drive": a replace journaled
+# then and resumed after an upgrade still carries that title.
+RETIRE_TITLES = (RETIRE_TITLE, "Retire the old drive")
 
 
 def plan_replace(
@@ -109,11 +112,12 @@ def plan_replace(
     steps.append(partition_drive(new_device, sorted(held + own_new), wipe=True))
     steps.append(
         Step(
-            "dm-integrity on the new partitions",
+            "Add checksums to the new partitions",
             tuple(
                 integrity_open(new_device, index, [n for n, _, _ in held], suffix)
                 + integrity_open(new_device, index, [n for n, _, _ in own_new])
             ),
+            "dm-integrity, as on the other drives.",
         )
     )
     if failed:
@@ -198,6 +202,6 @@ def _rebuild(drive: int, partition: int, layer: int) -> Step:
     return Step(
         f"Layer {layer}: rebuild onto the new drive",
         (cmd("mdadm", md, "--add", mapper(drive, partition)), wait_idle(md)),
-        "mdadm rebuilds this slice from the other drives. The layer is unprotected "
-        "until it finishes.",
+        "Its part of the layer is rebuilt from the other drives (mdadm). The layer is "
+        "unprotected until it finishes.",
     )

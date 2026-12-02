@@ -15,17 +15,18 @@ parted --script /dev/sdb mkpart tk-meta 1MiB 17MiB
 parted --script /dev/sdb mkpart tk-l1 17MiB 3814696MiB set 2 raid on
 partprobe /dev/sdb
 
-# 3. dm-integrity on the new partitions
+# 3. Add checksums to the new partitions
+#    dm-integrity, as on the other drives.
 integritysetup format --batch-mode --integrity crc32c /dev/sdb2
 integritysetup open --integrity crc32c /dev/sdb2 tk-d2-p2
 
 # 4. Layer 1: rebuild onto the new drive
-#    mdadm rebuilds this slice from the other drives. The layer is unprotected until it finishes.
+#    Its part of the layer is rebuilt from the other drives (mdadm). The layer is unprotected until it finishes.
 mdadm /dev/md/tk-l1 --add /dev/mapper/tk-d2-p2
 mdadm --wait /dev/md/tk-l1 || :
 
-# 5. Write the new layout to every tk-meta partition
-#    Each drive carries the whole layout, so the box can be read from any of them.
+# 5. Record the new layout on every drive
+#    On each drive's small tk-meta partition. Each drive carries the whole layout, so the pool can be read from any of them.
 tamarack-meta write /dev/sda1 '{"drives":[{"device":"/dev/sda","size":4000000000000},{"device":"/dev/sdb","size":4000000000000},{"device":"/dev/sdc","size":4000000000000}],"format":"tamarack-layout","layers":[{"index":1,"level":"raid5","members":[{"drive":0,"partition":2},{"drive":1,"partition":2},{"drive":2,"partition":2}],"slice_bytes":3999980847104}],"version":1}'
 tamarack-meta write /dev/sdb1 '{"drives":[{"device":"/dev/sda","size":4000000000000},{"device":"/dev/sdb","size":4000000000000},{"device":"/dev/sdc","size":4000000000000}],"format":"tamarack-layout","layers":[{"index":1,"level":"raid5","members":[{"drive":0,"partition":2},{"drive":1,"partition":2},{"drive":2,"partition":2}],"slice_bytes":3999980847104}],"version":1}'
 tamarack-meta write /dev/sdc1 '{"drives":[{"device":"/dev/sda","size":4000000000000},{"device":"/dev/sdb","size":4000000000000},{"device":"/dev/sdc","size":4000000000000}],"format":"tamarack-layout","layers":[{"index":1,"level":"raid5","members":[{"drive":0,"partition":2},{"drive":1,"partition":2},{"drive":2,"partition":2}],"slice_bytes":3999980847104}],"version":1}'

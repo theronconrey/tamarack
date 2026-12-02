@@ -97,7 +97,7 @@ test("a single drive is not protected against its own failure", () => {
 });
 
 test("a running job shows its step and how far it is", () => {
-    const job = { StepTitle: "Layer 1: widen single parity to 4 drives", Step: 3, StepCount: 6 };
+    const job = { StepTitle: "Layer 1: spread across 4 drives", Step: 3, StepCount: 6 };
     const b = S.banner(S.read(props({ State: "running" })), job);
     assert.equal(b.tone, "working");
     assert.match(b.text, /Step 3 of 6/);

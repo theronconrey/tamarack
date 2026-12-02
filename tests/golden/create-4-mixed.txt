@@ -22,7 +22,8 @@ parted --script /dev/sdd mkpart tk-l1 17MiB 3814696MiB set 2 raid on
 parted --script /dev/sdd mkpart tk-l2 3814696MiB 7629393MiB set 3 raid on
 partprobe /dev/sdd
 
-# 2. dm-integrity on every layer partition (journal mode is integritysetup's default; bitmap mode stays off)
+# 2. Add checksums to every partition, to catch silent corruption
+#    dm-integrity, in journal mode (integritysetup's default); bitmap mode stays off.
 integritysetup format --batch-mode --integrity crc32c /dev/sda2
 integritysetup open --integrity crc32c /dev/sda2 tk-d1-p2
 integritysetup format --batch-mode --integrity crc32c /dev/sdb2
@@ -36,30 +37,33 @@ integritysetup open --integrity crc32c /dev/sdc3 tk-d3-p3
 integritysetup format --batch-mode --integrity crc32c /dev/sdd3
 integritysetup open --integrity crc32c /dev/sdd3 tk-d4-p3
 
-# 3. One md array per layer
+# 3. Build the protected layers
+#    One md array per layer, across the drives that layer spans.
 mdadm --create /dev/md/tk-l1 --run --metadata=1.2 --homehost=any --data-offset=128M --level=5 --raid-devices=4 --force --consistency-policy=ppl /dev/mapper/tk-d1-p2 /dev/mapper/tk-d2-p2 /dev/mapper/tk-d3-p2 /dev/mapper/tk-d4-p2
 mdadm --create /dev/md/tk-l2 --run --metadata=1.2 --homehost=any --data-offset=128M --level=5 --raid-devices=2 --force --consistency-policy=ppl /dev/mapper/tk-d3-p3 /dev/mapper/tk-d4-p3
 
-# 4. LVM joins the layers into one volume
+# 4. Join the layers into one volume
+#    LVM.
 wipefs --all /dev/md/tk-l1
 wipefs --all /dev/md/tk-l2
 pvcreate /dev/md/tk-l1 /dev/md/tk-l2
 vgcreate tamarack /dev/md/tk-l1 /dev/md/tk-l2
 lvcreate --yes --extents 100%FREE --name data tamarack
 
-# 5. Btrfs on top
+# 5. Create the file system
+#    Btrfs, which checks every block it reads against its checksum.
 mkfs.btrfs --label tamarack --metadata dup /dev/tamarack/data
 systemctl enable --now srv-tamarack.mount tamarack-scrub.timer
 btrfs subvolume create /srv/tamarack/shares
 chcon system_u:object_r:tamarack_data_t:s0 /srv/tamarack/shares
 
-# 6. Snapshots of the shares: 24 hourly, 7 daily, 4 weekly, 6 monthly
+# 6. Keep snapshots of the shares: 24 hourly, 7 daily, 4 weekly, 6 monthly
 #    snapper keeps them in shares/.snapshots; the schedule can be changed or turned off later.
 snapper --config tamarack create-config --template tamarack --fstype btrfs /srv/tamarack/shares
 systemctl enable --now snapper-timeline.timer snapper-cleanup.timer
 
-# 7. Write the layout to every tk-meta partition
-#    Each drive carries the whole layout, so the box can be read from any of them.
+# 7. Record the layout on every drive
+#    On each drive's small tk-meta partition. Each drive carries the whole layout, so the pool can be read from any of them.
 tamarack-meta write /dev/sda1 '{"drives":[{"device":"/dev/sda","size":4000000000000},{"device":"/dev/sdb","size":4000000000000},{"device":"/dev/sdc","size":8000000000000},{"device":"/dev/sdd","size":8000000000000}],"format":"tamarack-layout","layers":[{"index":1,"level":"raid5","members":[{"drive":0,"partition":2},{"drive":1,"partition":2},{"drive":2,"partition":2},{"drive":3,"partition":2}],"slice_bytes":3999980847104},{"index":2,"level":"raid5","members":[{"drive":2,"partition":3},{"drive":3,"partition":3}],"slice_bytes":3999999721472}],"version":1}'
 tamarack-meta write /dev/sdb1 '{"drives":[{"device":"/dev/sda","size":4000000000000},{"device":"/dev/sdb","size":4000000000000},{"device":"/dev/sdc","size":8000000000000},{"device":"/dev/sdd","size":8000000000000}],"format":"tamarack-layout","layers":[{"index":1,"level":"raid5","members":[{"drive":0,"partition":2},{"drive":1,"partition":2},{"drive":2,"partition":2},{"drive":3,"partition":2}],"slice_bytes":3999980847104},{"index":2,"level":"raid5","members":[{"drive":2,"partition":3},{"drive":3,"partition":3}],"slice_bytes":3999999721472}],"version":1}'
 tamarack-meta write /dev/sdc1 '{"drives":[{"device":"/dev/sda","size":4000000000000},{"device":"/dev/sdb","size":4000000000000},{"device":"/dev/sdc","size":8000000000000},{"device":"/dev/sdd","size":8000000000000}],"format":"tamarack-layout","layers":[{"index":1,"level":"raid5","members":[{"drive":0,"partition":2},{"drive":1,"partition":2},{"drive":2,"partition":2},{"drive":3,"partition":2}],"slice_bytes":3999980847104},{"index":2,"level":"raid5","members":[{"drive":2,"partition":3},{"drive":3,"partition":3}],"slice_bytes":3999999721472}],"version":1}'

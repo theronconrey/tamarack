@@ -2,7 +2,9 @@
 """Plans are argument vectors, and the dry run text has not changed.
 
 The files in tests/golden were captured from the CLI before steps held
-structured commands; the dry run must stay byte for byte the same.
+structured commands; the dry run must stay byte for byte the same unless a
+change means to alter it. Step titles and notes were reworded in plain words
+(Dec 2026) and the files regenerated: the commands in them did not change.
 """
 
 from __future__ import annotations
