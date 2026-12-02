@@ -171,6 +171,7 @@ class Service:
         self._last_space: dict[str, int] | None = None
         self._last_drives: list[dict[str, Any]] | None = None
         self._last_snapshots: list[dict[str, Any]] | None = None
+        self._last_arrays: list[dict[str, Any]] | None = None
         self._last_candidates: dict[str, dict[str, Any]] | None = None
         self._drives_timer = 0
         self._udisks_watch = 0
@@ -627,6 +628,10 @@ class Service:
         if snapshots != self._last_snapshots:
             self._last_snapshots = snapshots
             self._manager_changed("Snapshots")
+        arrays = self.engine.arrays()
+        if arrays != self._last_arrays:
+            self._last_arrays = arrays
+            self._manager_changed("Arrays")
         # The first check compares against a clean slate, so a pool that is
         # already degraded when the engine starts is reported too.
         before = self._last_health or {"status": "none", "degraded_layers": [], "drives": []}
@@ -702,6 +707,7 @@ class Service:
             "HostName": lambda: e.host_name,
             "Candidates": lambda: json.dumps(e.candidates(), sort_keys=True),
             "Snapshots": lambda: json.dumps(e.snapshots(), sort_keys=True),
+            "Arrays": lambda: json.dumps(e.arrays(), sort_keys=True),
         }
 
     def _plan_properties(self, path: str) -> dict[str, Callable[[], Any]]:

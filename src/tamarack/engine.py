@@ -803,6 +803,75 @@ class Engine:
                 continue
         return names
 
+    def arrays(self) -> list[dict[str, Any]]:
+        """Each layer's md array as the kernel sees it now, from sysfs (no command runs).
+
+        Per layer: the md device and its kernel name, whether it is assembled,
+        level, array_state, how many members are missing (degraded), what md
+        is doing (sync_action: idle, resync, recover, reshape, check, repair)
+        and how far along (progress 0..1, None when idle), the consistency
+        policy (ppl), each member md has (dm name, slot, state, read errors
+        corrected) and the members the layout expects that md lacks or has
+        marked faulty.
+        """
+        layout = self._layout
+        if layout is None:
+            return []
+
+        def read(path: str) -> str:
+            try:
+                with open(path) as f:
+                    return f.read().strip()
+            except OSError:
+                return ""
+
+        out: list[dict[str, Any]] = []
+        for layer in layout.layers:
+            link = os.path.join(self.root, "dev", "md", f"tk-l{layer.index}")
+            kernel = os.path.basename(os.path.realpath(link))
+            base = os.path.join(self.root, "sys", "block", kernel, "md")
+            assembled = os.path.isdir(base)
+            members: list[dict[str, Any]] = []
+            if assembled:
+                for entry in sorted(e for e in os.listdir(base) if e.startswith("dev-")):
+                    block = os.path.basename(os.path.realpath(os.path.join(base, entry, "block")))
+                    name = read(os.path.join(self.root, "sys", "block", block, "dm", "name"))
+                    errors = read(os.path.join(base, entry, "errors"))
+                    members.append(
+                        {
+                            "name": name or block,
+                            "slot": read(os.path.join(base, entry, "slot")),
+                            "state": read(os.path.join(base, entry, "state")),
+                            "errors": int(errors) if errors.isdigit() else 0,
+                        }
+                    )
+            working = {m["name"] for m in members if "faulty" not in m["state"].split(",")}
+            expected = [integrity_device_name(m.drive, m.partition) for m in layer.members]
+            action = read(os.path.join(base, "sync_action")) if assembled else ""
+            progress: float | None = None
+            done, _, total = read(os.path.join(base, "sync_completed")).partition(" / ")
+            if action not in ("", "idle", "frozen") and done.isdigit() and total.isdigit():
+                progress = int(done) / int(total) if int(total) else None
+            degraded = read(os.path.join(base, "degraded"))
+            out.append(
+                {
+                    "layer": layer.index,
+                    "device": f"/dev/md/tk-l{layer.index}",
+                    "kernel_name": kernel if assembled else "",
+                    "assembled": assembled,
+                    "level": read(os.path.join(base, "level")) or layer.level.value,
+                    "array_state": read(os.path.join(base, "array_state")),
+                    "degraded": int(degraded) if degraded.isdigit() else (0 if assembled else 1),
+                    "raid_disks": len(layer.members),
+                    "sync_action": action,
+                    "progress": progress,
+                    "consistency_policy": read(os.path.join(base, "consistency_policy")),
+                    "members": members,
+                    "missing": [n for n in expected if n not in working],
+                }
+            )
+        return out
+
     def returning_drive(self) -> tuple[int, str, list[tuple[int, int]]] | None:
         """A pool drive that is attached again but missing from its layers.
 

@@ -578,3 +578,80 @@ test("Execute gets the drives as typed, and no-ups only when chosen", () => {
     assert.deepEqual(S.executeOptions("/dev/sde", true),
         { "confirm-erase": { t: "as", v: ["/dev/sde"] }, "no-ups": { t: "b", v: true } });
 });
+
+// --- the Advanced tab -----------------------------------------------------------------
+
+function arrays(layer1 = {}, layer2 = {}) {
+    const member = (name, slot, state = "in_sync", errors = 0) => ({ name, slot, state, errors });
+    return JSON.stringify([
+        { layer: 1, device: "/dev/md/tk-l1", kernel_name: "md127", assembled: true, level: "raid5",
+          array_state: "clean", degraded: 0, raid_disks: 4, sync_action: "idle", progress: null,
+          consistency_policy: "ppl", missing: [],
+          members: [member("tk-d1-p2", "0"), member("tk-d2-p2", "1", "in_sync", 3), member("tk-d3-p2", "2"), member("tk-d4-p2", "3")],
+          ...layer1 },
+        { layer: 2, device: "/dev/md/tk-l2", kernel_name: "md126", assembled: true, level: "raid5",
+          array_state: "clean", degraded: 0, raid_disks: 2, sync_action: "idle", progress: null,
+          consistency_policy: "ppl", missing: [], members: [member("tk-d1-p3", "0"), member("tk-d2-p3", "1")],
+          ...layer2 },
+    ]);
+}
+
+test("the Advanced tab shows each layer's array in words, with the technical names beside them", () => {
+    const a = S.advanced(S.read(props({ Arrays: arrays() })));
+    assert.equal(a.layers.length, 2);
+    const l1 = a.layers[0];
+    assert.equal(l1.title, "Layer 1");
+    assert.equal(l1.level, "RAID 5: parity across the drives");
+    assert.equal(l1.device, "/dev/md/tk-l1");
+    assert.equal(l1.kernelName, "md127");
+    assert.equal(l1.stateText, "Working, every copy in place");
+    assert.equal(l1.tone, "ok");
+    assert.equal(l1.slice, "4 TB on each of 4 drives");
+    assert.match(l1.policy, /^Partial parity log \(PPL\)/);
+    assert.deepEqual(l1.members.map(m => [m.name, m.where, m.stateText]), [
+        ["tk-d1-p2", "Drive 1, partition 2 (/dev/sda2)", "Working"],
+        ["tk-d2-p2", "Drive 2, partition 2 (/dev/sdb2)", "Working"],
+        ["tk-d3-p2", "Drive 3, partition 2 (/dev/sdc2)", "Working"],
+        ["tk-d4-p2", "Drive 4, partition 2 (/dev/sdd2)", "Working"],
+    ]);
+    assert.equal(l1.members[1].detail, "3 read errors corrected");
+    assert.equal(a.layers[1].members[1].where, "Drive 2, partition 3 (/dev/sdb3)");
+    assert.equal(a.drives[0].holds, "Part of layer 1 and layer 2");
+    assert.equal(a.drives[2].holds, "Part of layer 1");
+    assert.equal(JSON.parse(a.record).format, "tamarack-layout");
+    assert.match(a.recovery, /any Linux system/);
+    assert.equal(a.recoveryPath, "/usr/share/doc/tamarack-engine/recovery.md");
+});
+
+test("a layer rebuilding, running short or not assembled says so", () => {
+    const rebuilding = S.advanced(S.read(props({ Arrays: arrays({
+        degraded: 1, sync_action: "recover", progress: 0.257,
+        members: [
+            { name: "tk-d1-p2", slot: "0", state: "in_sync", errors: 0 },
+            { name: "tk-d2-p2", slot: "1", state: "in_sync", errors: 0 },
+            { name: "tk-d3-p2", slot: "none", state: "spare", errors: 0 },
+            { name: "tk-d4-p2", slot: "3", state: "in_sync", errors: 0 },
+        ],
+        missing: [],
+    }) }))).layers[0];
+    assert.equal(rebuilding.stateText, "Rebuilding onto a drive, 25% done");
+    assert.equal(rebuilding.tone, "working");
+    assert.equal(rebuilding.members[2].stateText, "Being rebuilt");
+    const short = S.advanced(S.read(props({ Arrays: arrays({
+        degraded: 1, missing: ["tk-d3-p2"],
+        members: [{ name: "tk-d3-p2", slot: "none", state: "faulty", errors: 0 }],
+    }) }))).layers[0];
+    assert.equal(short.stateText, "Running without one of its drives");
+    assert.equal(short.tone, "danger");
+    assert.equal(short.members[0].stateText, "Failed");
+    assert.deepEqual(short.missing, [{ name: "tk-d3-p2", where: "Drive 3, partition 2 (/dev/sdc2)" }]);
+    const down = S.advanced(S.read(props({ Arrays: arrays({ assembled: false, kernel_name: "", members: [] }) }))).layers[0];
+    assert.equal(down.stateText, "Not running: the array isn't assembled");
+    assert.equal(down.tone, "danger");
+    assert.equal(S.advanced(S.read({})), null);
+});
+
+test("partitions are named the way the kernel names them", () => {
+    assert.equal(S.partitionPath("/dev/sda", 2), "/dev/sda2");
+    assert.equal(S.partitionPath("/dev/nvme0n1", 2), "/dev/nvme0n1p2");
+});

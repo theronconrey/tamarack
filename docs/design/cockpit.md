@@ -7,7 +7,8 @@ are built**, and so are the guided changes: setting up the pool, adding a
 drive, replacing one and rebuilding onto a new one
 (`data/cockpit/tamarack/`, package `tamarack-cockpit`). The page also
 changes shares, the snapshot schedule, restores from a snapshot, and
-continues or cancels a paused job. The Advanced view is still to come.
+continues or cancels a paused job. The Advanced tab shows what's under the
+hood, read only.
 
 ## Who it is for
 
@@ -179,9 +180,37 @@ real plan with the page's code, and checks that Execute with the page's
 options is refused for the UPS and then the backup, with the error names
 the page turns into those two offers, before discarding the plan.
 
-## Still to build
+## Advanced (built)
 
-The Advanced view: layers, md arrays, SMART, and the recovery guide.
+For whoever needs to look under the hood. Nothing on it changes anything,
+and it still says things in words first, with the technical names beside
+them.
+
+- **Layers:** each layer's md array as the kernel sees it, from the
+  engine's `Arrays` property (read from sysfs every minute; no command
+  runs): what it is ("RAID 5: parity across the drives"), its device and
+  kernel name, the size on each drive, the partial parity log, and what md
+  is doing in words ("Rebuilding onto a drive, 25% done", "Running without
+  one of its drives", "Not running: the array isn't assembled"). Each
+  member is listed by its dm-integrity mapping name and where it lives
+  ("tk-d2-p2 · Drive 2, partition 2 (/dev/sdb2)"), with its state and any
+  read errors md corrected; members the layout expects but md lacks are
+  listed as missing.
+- **Drives:** device, identity (WWN or serial, as the layout records it),
+  model, serial, SMART health with its detail, temperature, power-on hours,
+  and which layers it is part of.
+- **Layout record:** the JSON kept on every drive's tk-meta partition,
+  one click away.
+- **If Tamarack itself is gone:** that everything is standard Linux storage,
+  and where the recovery steps are: installed with the engine at
+  `/usr/share/doc/tamarack-engine/recovery.md`, and online.
+- **Other tools:** Cockpit's own Storage page and the engine's log.
+
+The VM test reads the Advanced tab's data on a real pool as an ordinary
+user, through the page's own logic.
+
+On the appliance, Cockpit's own Storage page is hidden and this tab is where
+its low-level view lives; how is to be settled with the image.
 Mockups of all of these, and the ideas taken from Drobo's dashboard (the
 box as the interface, a small vocabulary of states tied to physical
 actions, honest capacity, long jobs that set expectations), are in the

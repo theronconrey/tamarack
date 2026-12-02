@@ -55,6 +55,7 @@ function read(props) {
         hostName: props.HostName || "",
         snapshots: parse(props.Snapshots, []),
         candidates: parse(props.Candidates, []),
+        arrays: parse(props.Arrays, []),
     };
 }
 
@@ -811,6 +812,152 @@ function activity(model, now) {
     };
 }
 
+// --- the Advanced tab ---------------------------------------------------------
+//
+// For whoever needs to look under the hood: each layer's md array as the
+// kernel sees it, each drive with its identity and what it holds, the layout
+// record, and where to go when Tamarack itself is gone. Still words first,
+// with the technical names beside them.
+
+const LEVELS = {
+    raid1: "RAID 1: mirrored copies",
+    raid5: "RAID 5: parity across the drives",
+    raid6: "RAID 6: two parities across the drives",
+};
+
+const SYNC_WORDS = {
+    resync: "Making the copies consistent",
+    recover: "Rebuilding onto a drive",
+    reshape: "Reshaping to take in a drive",
+    check: "Checking that every copy matches",
+    repair: "Repairing copies that didn't match",
+};
+
+const MEMBER_WORDS = {
+    in_sync: ["Working", "ok"],
+    faulty: ["Failed", "danger"],
+    spare: ["Being rebuilt", "working"],
+    write_mostly: ["Working", "ok"],
+};
+
+function memberWords(state) {
+    const flags = String(state || "").split(",").filter(Boolean);
+    for (const flag of ["faulty", "spare", "in_sync"]) {
+        if (flags.includes(flag)) return MEMBER_WORDS[flag];
+    }
+    return [state || "Unknown", "neutral"];
+}
+
+// /dev/sda + 2 is /dev/sda2; /dev/nvme0n1 + 2 is /dev/nvme0n1p2.
+function partitionPath(device, number) {
+    return device + (/\d$/.test(device) ? "p" : "") + number;
+}
+
+function advanced(model) {
+    if (!model.layout) return null;
+    const rows = drives(model);
+    const byName = {};  // dm mapping name -> where it lives
+    model.layout.drives.forEach((d, i) => {
+        for (const layer of model.layout.layers) {
+            for (const m of layer.members) {
+                if (m.drive === i) {
+                    byName["tk-d" + (i + 1) + "-p" + m.partition] = {
+                        where: rows[i].label + ", partition " + m.partition + " (" + partitionPath(d.device, m.partition) + ")",
+                    };
+                }
+            }
+        }
+    });
+    const live = {};
+    for (const a of model.arrays || []) live[a.layer] = a;
+
+    const layers = model.layout.layers.map(layer => {
+        const a = live[layer.index] || null;
+        let state, tone;
+        if (!a) {
+            state = "Not read yet";
+            tone = "neutral";
+        } else if (!a.assembled) {
+            state = "Not running: the array isn't assembled";
+            tone = "danger";
+        } else if (a.sync_action && a.sync_action !== "idle" && SYNC_WORDS[a.sync_action]) {
+            state = SYNC_WORDS[a.sync_action] +
+                (a.progress !== null && a.progress !== undefined ? ", " + Math.floor(a.progress * 100) + "% done" : "");
+            tone = "working";
+        } else if (a.degraded) {
+            state = a.degraded === 1 ? "Running without one of its drives" : "Running without " + a.degraded + " of its drives";
+            tone = "danger";
+        } else {
+            state = "Working, every copy in place";
+            tone = "ok";
+        }
+        const members = a && a.assembled
+            ? a.members.map(m => {
+                const [words, mtone] = memberWords(m.state);
+                return {
+                    name: m.name,
+                    where: (byName[m.name] || {}).where || "",
+                    stateText: words,
+                    tone: mtone,
+                    detail: m.errors ? plural(m.errors, "read error") + " corrected" : "",
+                };
+            })
+            : [];
+        return {
+            title: "Layer " + layer.index,
+            level: LEVELS[(a && a.level) || layer.level] || (a && a.level) || layer.level,
+            device: (a && a.device) || "/dev/md/tk-l" + layer.index,
+            kernelName: (a && a.kernel_name) || "",
+            stateText: state,
+            tone,
+            slice: formatSize(layer.slice_bytes) + " on each of " + plural(layer.members.length, "drive"),
+            policy: a && a.consistency_policy === "ppl"
+                ? "Partial parity log (PPL): a power cut can't leave parity out of step"
+                : a && a.consistency_policy ? "Consistency policy: " + a.consistency_policy : "",
+            members,
+            missing: (a ? a.missing : []).map(name => ({ name, where: (byName[name] || {}).where || "" })),
+        };
+    });
+
+    const byDevice = {};
+    for (const d of model.details || []) byDevice[d.device] = d;
+    const health = {};
+    for (const d of model.health.drives || []) health[d.device] = d;
+    const driveRows = model.layout.drives.map((d, i) => {
+        const info = byDevice[d.device] || {};
+        const h = health[d.device] || {};
+        const holds = model.layout.layers
+            .filter(l => l.members.some(m => m.drive === i))
+            .map(l => "layer " + l.index);
+        return {
+            label: rows[i].label,
+            device: d.device,
+            identity: d.id || "",
+            size: formatSize(d.size),
+            model: info.model || "",
+            serial: info.serial || "",
+            stateText: rows[i].stateText,
+            tone: rows[i].tone,
+            health: h.detail ? sentence(h.detail.replace(/\.$/, "")) : "",
+            temperature: temperature(info.temperature_c, info.kind).text,
+            age: age(info.power_on_hours),
+            hours: info.power_on_hours ? info.power_on_hours.toLocaleString("en-US") + " hours" : "",
+            holds: holds.length ? "Part of " + listWords(holds) : "Holds nothing yet",
+        };
+    });
+
+    return {
+        layers,
+        drives: driveRows,
+        record: JSON.stringify(model.layout, null, 2),
+        recovery: "Everything on the drives is standard Linux storage: GPT partitions, dm-integrity, " +
+            "mdadm, LVM and Btrfs. If Tamarack itself is gone, or the box that ran it has died, " +
+            "any Linux system with those tools can bring your files back, read-only, in four steps.",
+        recoveryPath: "/usr/share/doc/tamarack-engine/recovery.md",
+        recoveryUrl: "https://github.com/theronconrey/tamarack/blob/main/docs/recovery.md",
+    };
+}
+
 const api = {
     formatSize, read, drives, capacity, banner, care,
     age, temperature, driveCards, upgradeAdvice, shareCards, ago, activity,
@@ -818,6 +965,7 @@ const api = {
     SEC_SYS_NOTE, WIDE_NOTE,
     PERIODS, scheduleSentence, snapshotSummary, snapshotRows, checkSchedule, scheduleRequest,
     breadcrumb, browseRows, restoredMessage, otherDrives,
+    advanced, memberWords, partitionPath,
     planCall, setupChoices, setupPreview, protectionWords, planReview, confirmMatches, executeOptions, planError,
 };
 if (typeof module !== "undefined" && module.exports) {

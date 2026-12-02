@@ -197,7 +197,7 @@ fi
 %{_mandir}/man1/tamarack.1*
 
 %files engine
-%doc docs/design/engine.md
+%doc docs/design/engine.md docs/recovery.md
 %{_libexecdir}/tamarack-engine
 %{_libexecdir}/tamarack-meta
 %{_unitdir}/tamarack-engine.service

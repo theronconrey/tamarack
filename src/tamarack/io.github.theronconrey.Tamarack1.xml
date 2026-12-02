@@ -61,6 +61,15 @@
          "post"), "cleanup" ("timeline" for scheduled ones), "description"}.
          Refreshed every minute. -->
     <property name="Snapshots" type="s" access="read"/>
+    <!-- JSON list, one per layer, of its md array as the kernel sees it
+         (sysfs, no command runs): {"layer", "device", "kernel_name",
+         "assembled", "level", "array_state", "degraded" (members missing),
+         "raid_disks", "sync_action" (idle, resync, recover, reshape, check,
+         repair), "progress" (0..1, null when idle), "consistency_policy",
+         "members": [{"name" (dm mapping), "slot", "state", "errors"}],
+         "missing": [dm mappings the layout expects that md lacks or has
+         marked faulty]}. Refreshed every minute. -->
+    <property name="Arrays" type="s" access="read"/>
     <!-- This machine's host name, for the address clients connect to -->
     <property name="HostName" type="s" access="read"/>
     <!-- The running or paused job, or "/" -->

@@ -30,6 +30,7 @@
         <a href="#/shares" data-tab="shares">Shares</a>
         <a href="#/snapshots" data-tab="snapshots">Snapshots</a>
         <a href="#/activity" data-tab="activity">Activity</a>
+        <a href="#/advanced" data-tab="advanced">Advanced</a>
     </nav>
 
     <div id="tk-content" class="tk-columns" data-panel="overview" hidden>
@@ -109,6 +110,43 @@
             <h2 id="alerts-h">Alerts</h2>
             <p id="tk-alerts" class="tk-muted"></p>
             <a id="tk-logs" class="tk-link" href="/system/logs">Open the system log</a>
+        </section>
+    </div>
+    <div class="tk-panel" data-panel="advanced" hidden>
+        <p class="tk-muted">The details under the hood, for whoever needs them. Nothing here changes anything.</p>
+        <section class="tk-card" aria-labelledby="layers-h">
+            <h2 id="layers-h">Layers</h2>
+            <p class="tk-muted tk-small">Your pool is made of layers. Each is an md array across some of the drives,
+                with dm-integrity under every member to catch silent corruption. Read from the kernel every minute.</p>
+            <div id="tk-layers"></div>
+        </section>
+        <section class="tk-card" aria-labelledby="adv-drives-h">
+            <h2 id="adv-drives-h">Drives</h2>
+            <div id="tk-adv-drives" class="tk-grid"></div>
+        </section>
+        <section class="tk-card" aria-labelledby="record-h">
+            <h2 id="record-h">Layout record</h2>
+            <p class="tk-muted tk-small">Kept on the first partition (tk-meta) of every drive, so any drive can tell how the pool was built.</p>
+            <details class="tk-commands">
+                <summary>Show the layout record</summary>
+                <pre id="tk-record"></pre>
+            </details>
+        </section>
+        <section class="tk-card" aria-labelledby="recovery-h">
+            <h2 id="recovery-h">If Tamarack itself is gone</h2>
+            <p id="tk-recovery"></p>
+            <p class="tk-small">The steps are installed on this machine at <code id="tk-recovery-path"></code>
+                and online: <a id="tk-recovery-link" class="tk-link" target="_blank" rel="noopener noreferrer">Recovering a Tamarack volume by hand</a>.
+                Print them while everything works.</p>
+        </section>
+        <section class="tk-card" aria-labelledby="tools-h">
+            <h2 id="tools-h">Other tools</h2>
+            <ul class="tk-links">
+                <li><a id="tk-storage-link" class="tk-link" href="/storage">Cockpit's Storage page</a>:
+                    every disk on this machine. Tamarack's drives are best changed from here, not there.</li>
+                <li><a id="tk-engine-log" class="tk-link" href="/system/logs">The engine's log</a>:
+                    every command it ran and every alert.</li>
+            </ul>
         </section>
     </div>
 </main>

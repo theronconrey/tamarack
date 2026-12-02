@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The Tamarack page in Cockpit: the Overview and the Drives, Shares, Snapshots and
-// Activity tabs. The changes it makes: setting up the pool, adding, replacing
+// Activity tabs, and Advanced (the arrays, drives and layout record, read
+// only). The changes it makes: setting up the pool, adding, replacing
 // and rebuilding onto a drive (each a plan reviewed here first), shares, the
 // snapshot schedule, restoring from a snapshot, and continuing or cancelling
 // a paused job. It talks only to
@@ -746,6 +747,72 @@ function drawSummary(model) {
     document.getElementById("tk-summary").textContent = text;
 }
 
+// --- the Advanced tab ------------------------------------------------------------
+
+function factList(pairs) {
+    const facts = el("dl", "tk-facts");
+    for (const [label, value] of pairs) {
+        if (value) facts.append(el("dt", "", label), el("dd", "", value));
+    }
+    return facts;
+}
+
+function drawAdvanced(a) {
+    if (!a) return;
+    const layers = a.layers.map(l => {
+        const box = el("section", "tk-layer");
+        const head = el("div", "tk-card-head");
+        head.append(el("h3", "", l.title), el("span", "tk-pill tk-tone-" + l.tone, l.stateText));
+        box.append(head, factList([
+            ["Kind", l.level],
+            ["Device", [l.device, l.kernelName].filter(Boolean).join(" · ")],
+            ["Size", l.slice],
+            ["Power cuts", l.policy],
+        ]));
+        const list = el("ul", "tk-files");
+        for (const m of l.members) {
+            const item = el("li", "tk-file");
+            const name = el("span", "tk-file-name");
+            name.append(el("code", "", m.name), document.createTextNode(m.where ? " · " + m.where : ""));
+            item.append(name, el("span", "tk-pill tk-tone-" + m.tone, m.stateText));
+            if (m.detail) item.append(el("p", "tk-small tk-muted tk-file-note", m.detail));
+            list.append(item);
+        }
+        for (const m of l.missing) {
+            const item = el("li", "tk-file");
+            const name = el("span", "tk-file-name");
+            name.append(el("code", "", m.name), document.createTextNode(m.where ? " · " + m.where : ""));
+            item.append(name, el("span", "tk-pill tk-tone-danger", "Missing"));
+            list.append(item);
+        }
+        box.append(list);
+        return box;
+    });
+    replace("tk-layers", ...layers);
+
+    replace("tk-adv-drives", ...a.drives.map(d => {
+        const card = el("section", "tk-card tk-drive-card");
+        const head = el("div", "tk-card-head");
+        head.append(el("h3", "", d.label + " · " + d.size), el("span", "tk-pill tk-tone-" + d.tone, d.stateText));
+        card.append(head, factList([
+            ["Device", d.device],
+            ["Identity", d.identity],
+            ["Model", d.model],
+            ["Serial number", d.serial],
+            ["Health (SMART)", d.health],
+            ["Temperature", d.temperature],
+            ["Powered on", [d.age, d.hours].filter(Boolean).join(" · ")],
+            ["In the pool", d.holds],
+        ]));
+        return card;
+    }));
+
+    document.getElementById("tk-record").textContent = a.record;
+    document.getElementById("tk-recovery").textContent = a.recovery;
+    document.getElementById("tk-recovery-path").textContent = a.recoveryPath;
+    document.getElementById("tk-recovery-link").href = a.recoveryUrl;
+}
+
 // --- guided changes: set up, add, replace, rebuild ---------------------------
 //
 // The engine makes a plan; the page shows it in words with the exact
@@ -1001,7 +1068,7 @@ function properties(proxy) {
 
 // --- tabs --------------------------------------------------------------------
 
-const TABS = ["overview", "drives", "shares", "snapshots", "activity"];
+const TABS = ["overview", "drives", "shares", "snapshots", "activity", "advanced"];
 
 function currentTab() {
     const tab = cockpit.location.path[0];
@@ -1026,6 +1093,8 @@ function showTab(hasPool) {
 
 for (const a of document.querySelectorAll("#tk-tabs a")) link(a, "#" + a.dataset.tab);
 link(document.getElementById("tk-logs"), "/system/logs");
+link(document.getElementById("tk-storage-link"), "/storage");
+link(document.getElementById("tk-engine-log"), "/system/logs#/?service=tamarack-engine.service");
 
 function render() {
     const model = S.read(properties(manager));
@@ -1041,6 +1110,7 @@ function render() {
     drawShareCards(S.shareCards(model));
     drawSnapshots(S.snapshotSummary(model, now), S.snapshotRows(model, now, 50));
     drawActivity(S.activity(model, now));
+    drawAdvanced(S.advanced(model));
     showTab(!!model.layout);
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // VM tests only: read the engine's Manager properties as JSON on stdin and
-// print what the Cockpit page's Drives, Shares and Activity tabs would show,
+// print what the Cockpit page's Drives, Shares, Activity and Advanced tabs would show,
 // as JSON, for tests/vm/cockpit.sh to check.
 "use strict";
 const S = require("/usr/share/cockpit/tamarack/status.js");
@@ -17,6 +17,7 @@ process.stdin.on("end", () => {
         history: S.activity(model, now).entries.map(e => ({ title: e.title, result: e.resultText, when: e.when })),
         snapshots: S.snapshotRows(model, now).map(r => ({ label: r.label, when: r.when })),
         schedule: S.snapshotSummary(model, now).sentence,
+        advanced: S.advanced(model),
     };
     process.stdout.write(JSON.stringify(out) + "\n");
 });
