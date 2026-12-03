@@ -257,7 +257,7 @@ def widen_step(before: LayoutLayer, after: LayoutLayer) -> Step:
         # (policy.py). A mirror has no room for PPL after the conversion, so
         # it keeps md's resync policy; the health report says so.
         return Step(
-            f"Layer {before.index}: mirror -> single parity across {width} drives",
+            f"Layer {before.index}: spread from two copies onto {width} drives",
             (
                 cmd("mdadm", "--grow", md, "--bitmap=none"),
                 cmd("mdadm", "--grow", md, "--level=5"),
@@ -266,13 +266,13 @@ def widen_step(before: LayoutLayer, after: LayoutLayer) -> Step:
                 wait_idle(md),
                 cmd("mdadm", "--grow", md, "--bitmap=internal"),
             ),
-            "A two-drive mirror converts to single parity in place, then reshapes onto "
-            "the drive. During the reshape the layer has neither a bitmap nor a parity "
-            "log, so keep the power on; mdadm resumes from its checkpoint after a power "
-            "cut. Large layers take hours to days.",
+            "The two-drive mirror (RAID 1) converts to single parity (RAID 5) in place, "
+            "then reshapes onto the drive. During the reshape the layer has neither a "
+            "bitmap nor a parity log, so keep the power on; mdadm resumes from its "
+            "checkpoint after a power cut. Large layers take hours to days.",
         )
     return Step(
-        f"Layer {before.index}: widen single parity to {width} drives",
+        f"Layer {before.index}: spread across {width} drives",
         (
             # Added while PPL is on, so mdadm reserves PPL space on the new
             # member; added later, a small member gets no room for it.
@@ -282,6 +282,7 @@ def widen_step(before: LayoutLayer, after: LayoutLayer) -> Step:
             wait_idle(md),
             cmd("mdadm", "--grow", md, "--consistency-policy=ppl"),
         ),
+        "Single parity (RAID 5) is reshaped onto the new drive. "
         "md cannot reshape with its partial parity log on, so the log is off for the "
         "reshape and back on afterwards. During the reshape a power cut while a drive "
         "is also missing can damage data, so keep the power on; mdadm resumes from its "
@@ -366,9 +367,10 @@ def metadata_commands(layout: Layout) -> tuple[Command, ...]:
 
 def metadata_step(after: Layout) -> Step:
     return Step(
-        f"Write the new layout to every {META_PARTLABEL} partition",
+        "Record the new layout on every drive",
         metadata_commands(after),
-        "Each drive carries the whole layout, so the box can be read from any of them.",
+        f"On each drive's small {META_PARTLABEL} partition. Each drive carries the whole "
+        "layout, so the pool can be read from any of them.",
     )
 
 

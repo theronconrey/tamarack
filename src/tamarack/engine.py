@@ -52,7 +52,7 @@ from .planner import make_plan
 from .readd import plan_readd
 from .recovery import Resume as RecoveryResume
 from .recovery import rule_for
-from .replace import RETIRE_TITLE, plan_replace
+from .replace import RETIRE_TITLES, plan_replace
 from .restore import RestoreError, list_folder, restore, split_path
 from .review import LEAVE, digest, document, expected_drives
 from .shares import EXPORTS_FILE, NFS_CONF_FILE, NFS_V4_ONLY, Share, ShareError, make_share
@@ -1427,7 +1427,7 @@ class Engine:
         expected = expected_drives(doc)
         leaving = {d["device"] for d in doc["drives"] if d["role"] == LEAVE}
         titles = [step["title"] for step in doc["steps"]]
-        retire = titles.index(RETIRE_TITLE) + 1 if RETIRE_TITLE in titles else 0
+        retire = next((i + 1 for i, t in enumerate(titles) if t in RETIRE_TITLES), 0)
 
         def gate(step: int) -> str | None:
             if job_id in self._cancel_requested:

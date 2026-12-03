@@ -111,7 +111,11 @@ def _single_to_mirror(layout: Layout, new: Disk) -> ChangePlan:
     steps = [
         health_check(layout),
         partition_drive(new_device, [(2, half, layer.index), (3, half, layer.index + 1)], True),
-        Step("dm-integrity on the new partitions", tuple(integrity_open(new_device, 1, [2, 3]))),
+        Step(
+            "Add checksums to the new partitions",
+            tuple(integrity_open(new_device, 1, [2, 3])),
+            "dm-integrity, as on the other drives.",
+        ),
         Step(
             "Move one copy onto the new drive",
             (
@@ -169,8 +173,9 @@ def _add_to_parity(layout: Layout, new: Disk) -> ChangePlan:
         health_check(layout),
         partition_drive(new_device, own, wipe=True),
         Step(
-            "dm-integrity on the new partitions",
+            "Add checksums to the new partitions",
             tuple(integrity_open(new_device, new_index, [n for n, _, _ in own])),
+            "dm-integrity, as on the other drives.",
         ),
         *expansion_steps(base, exp, new_index),
         metadata_step(exp.after),

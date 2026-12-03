@@ -14,7 +14,8 @@ parted --script /dev/sdb mkpart tk-l1 17MiB 1907356MiB set 2 raid on
 parted --script /dev/sdb mkpart tk-l2 1907356MiB 3814695MiB set 3 raid on
 partprobe /dev/sdb
 
-# 3. dm-integrity on the new partitions
+# 3. Add checksums to the new partitions
+#    dm-integrity, as on the other drives.
 integritysetup format --batch-mode --integrity crc32c /dev/sdb2
 integritysetup open --integrity crc32c /dev/sdb2 tk-d2-p2
 integritysetup format --batch-mode --integrity crc32c /dev/sdb3
@@ -41,7 +42,7 @@ vgextend tamarack /dev/md/tk-l2
 lvextend --extents +100%FREE tamarack/data
 btrfs filesystem resize max /srv/tamarack
 
-# 8. Write the new layout to every tk-meta partition
-#    Each drive carries the whole layout, so the box can be read from any of them.
+# 8. Record the new layout on every drive
+#    On each drive's small tk-meta partition. Each drive carries the whole layout, so the pool can be read from any of them.
 tamarack-meta write /dev/sda1 '{"drives":[{"device":"/dev/sda","size":4000000000000},{"device":"/dev/sdb","size":4000000000000}],"format":"tamarack-layout","layers":[{"index":1,"level":"raid5","members":[{"drive":0,"partition":2},{"drive":1,"partition":2}],"slice_bytes":1999989899264},{"index":2,"level":"raid5","members":[{"drive":0,"partition":3},{"drive":1,"partition":3}],"slice_bytes":1999989899264}],"version":1}'
 tamarack-meta write /dev/sdb1 '{"drives":[{"device":"/dev/sda","size":4000000000000},{"device":"/dev/sdb","size":4000000000000}],"format":"tamarack-layout","layers":[{"index":1,"level":"raid5","members":[{"drive":0,"partition":2},{"drive":1,"partition":2}],"slice_bytes":1999989899264},{"index":2,"level":"raid5","members":[{"drive":0,"partition":3},{"drive":1,"partition":3}],"slice_bytes":1999989899264}],"version":1}'

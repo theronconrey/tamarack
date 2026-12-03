@@ -79,9 +79,10 @@ def plan_readd(
             "md and device-mapper still hold the drive as it was; both go before it comes back.",
         ),
         Step(
-            f"Open the integrity mappings on {name} again",
+            f"Reopen the checksums on {name}",
             tuple(reopen),
-            "Opened, never formatted: its partitions and checksums are as it left them.",
+            "Its dm-integrity mappings are opened, never formatted: its partitions and "
+            "checksums are as it left them.",
         ),
         Step(
             f"Put {name} back into its layers",

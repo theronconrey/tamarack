@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -626,7 +627,7 @@ def test_a_retired_drive_may_be_pulled(tmp_path: Path) -> None:
     e.drives.drives["/dev/sde"] = (8 * TB, "wwn:0xe")  # type: ignore[attr-defined]
     plan = e.plan_replace("/dev/sda", "/dev/sde")
     titles = [s["title"] for s in plan.document["steps"]]
-    retire = titles.index("Retire the old drive")
+    retire = titles.index("Take the old drive out of the pool")
     after_retire = sum(len(s["commands"]) for s in plan.document["steps"][: retire + 1])
     drives = e.drives.drives  # type: ignore[attr-defined]
     e.runner = FakeRunner(
@@ -634,6 +635,19 @@ def test_a_retired_drive_may_be_pulled(tmp_path: Path) -> None:
     )
     report = e.execute(plan.id, plan.digest, opts(plan)).run()
     assert report.state == "completed", report.message
+
+
+def test_a_replace_journaled_before_the_rename_still_lets_the_old_drive_go(tmp_path: Path) -> None:
+    e = run_engine(tmp_path, ["/dev/sda", "/dev/sdb", "/dev/sdc", "/dev/sdd"])
+    e.drives.drives["/dev/sde"] = (8 * TB, "wwn:0xe")  # type: ignore[attr-defined]
+    doc = copy.deepcopy(e.plan_replace("/dev/sda", "/dev/sde").document)
+    titles = [s["title"] for s in doc["steps"]]
+    retire = titles.index("Take the old drive out of the pool")
+    doc["steps"][retire]["title"] = "Retire the old drive"  # as journaled before Dec 2026
+    e.drives.drives.pop("/dev/sda")  # type: ignore[attr-defined]
+    gate = e._gate("9", doc)
+    assert gate(retire + 2) is None  # after retiring, the old drive may be gone
+    assert gate(retire + 1) is not None and "/dev/sda" in str(gate(retire + 1))
 
 
 def test_a_missing_drive_pauses_the_job(tmp_path: Path) -> None:

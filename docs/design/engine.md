@@ -223,7 +223,8 @@ asks for the admin password again. Each check passes polkit the plan's
 Before each step the job checks again that the UPS is not on battery and
 that every drive it needs is present with the recorded identity; if not, it
 **pauses** between steps rather than failing. A drive being replaced is
-needed only until the "Retire the old drive" step, after which it may be
+needed only until the "Take the old drive out of the pool" step (called
+"Retire the old drive" before Dec 2026; both are recognized), after which it may be
 pulled. Degraded arrays are not re-checked between steps: each plan's own
 health-check step stops it first, and rebuilds and reshapes degrade arrays
 on purpose.

@@ -181,13 +181,17 @@ def build_steps(plan: Plan) -> list[Step]:
     return [
         Step("Partition each drive", tuple(partition)),
         Step(
-            "dm-integrity on every layer partition "
-            "(journal mode is integritysetup's default; bitmap mode stays off)",
+            "Add checksums to every partition, to catch silent corruption",
             tuple(integrity),
+            "dm-integrity, in journal mode (integritysetup's default); bitmap mode stays off.",
         ),
-        Step("One md array per layer", tuple(arrays)),
         Step(
-            "LVM joins the layers into one volume",
+            "Build the protected layers",
+            tuple(arrays),
+            "One md array per layer, across the drives that layer spans.",
+        ),
+        Step(
+            "Join the layers into one volume",
             (
                 # Old labels on reused space would show through (steps.py).
                 *(cmd("wipefs", "--all", md) for md in mds),
@@ -195,9 +199,10 @@ def build_steps(plan: Plan) -> list[Step]:
                 cmd("vgcreate", VG_NAME, *mds),
                 cmd("lvcreate", "--yes", "--extents", "100%FREE", "--name", LV_NAME, VG_NAME),
             ),
+            "LVM.",
         ),
         Step(
-            "Btrfs on top",
+            "Create the file system",
             (
                 cmd("mkfs.btrfs", "--label", FS_LABEL, "--metadata", "dup", lv),
                 # systemd mounts it, in the host's namespace and at every boot from
@@ -208,17 +213,19 @@ def build_steps(plan: Plan) -> list[Step]:
                 # volume's label (selinux/tamarack.fc) so all below inherits it.
                 cmd("chcon", DATA_CONTEXT, SHARES),
             ),
+            "Btrfs, which checks every block it reads against its checksum.",
         ),
         Step(
-            "Snapshots of the shares: 24 hourly, 7 daily, 4 weekly, 6 monthly",
+            "Keep snapshots of the shares: 24 hourly, 7 daily, 4 weekly, 6 monthly",
             snapshot_commands(),
             "snapper keeps them in shares/.snapshots; the schedule can be changed or "
             "turned off later.",
         ),
         Step(
-            f"Write the layout to every {META_PARTLABEL} partition",
+            "Record the layout on every drive",
             _metadata(plan),
-            "Each drive carries the whole layout, so the box can be read from any of them.",
+            f"On each drive's small {META_PARTLABEL} partition. Each drive carries the whole "
+            "layout, so the pool can be read from any of them.",
         ),
     ]
 
