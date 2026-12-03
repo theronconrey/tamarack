@@ -20,7 +20,9 @@ members. Space that only two or three drives could share is left unused,
 waiting until enough drives that large match it: one weaker layer would
 make the whole pool (one volume over every layer) survive only one drive
 failure. Decided Nov 24, 2026; RAID6 layers keep an internal bitmap,
-because md's PPL covers RAID5 only.
+because md's PPL covers RAID5 only. Going from 4 to 5 drives, every layer
+must become RAID6 (steps.expand), and changing a pool of 5+ drives needs a
+UPS (engine.UpsRequired).
 
 Protection only ever moves up as drives are added; it never moves down
 except after a failure.

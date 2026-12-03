@@ -168,6 +168,12 @@ class NoUps(EngineError):
     name = "NoUps"
 
 
+class UpsRequired(EngineError):
+    """A pool of 5 or more drives is changed only with a UPS: no option skips it."""
+
+    name = "UpsRequired"
+
+
 class NoRecentBackup(EngineError):
     name = "NoRecentBackup"
 
@@ -546,22 +552,41 @@ class Engine:
         free = st.f_bavail * st.f_frsize
         return {"size": size, "used": size - st.f_bfree * st.f_frsize, "free": free}
 
-    def degraded_layers(self) -> list[int]:
-        """Layers whose md array is missing or has missing members (from sysfs)."""
+    def _missing_members(self) -> dict[int, int | None]:
+        """Per layer, how many members md lacks (from sysfs); None if not assembled."""
         if not self._layout:
-            return []
-        degraded = []
+            return {}
+        missing: dict[int, int | None] = {}
         for layer in self._layout.layers:
             link = os.path.join(self.root, "dev", "md", f"tk-l{layer.index}")
             name = os.path.basename(os.path.realpath(link))
             try:
                 with open(os.path.join(self.root, "sys", "block", name, "md", "degraded")) as f:
-                    missing = int(f.read().strip() or "0")
+                    missing[layer.index] = int(f.read().strip() or "0")
             except (OSError, ValueError):
-                missing = 1  # the array is not assembled
-            if missing:
-                degraded.append(layer.index)
-        return degraded
+                missing[layer.index] = None  # the array is not assembled
+        return missing
+
+    def degraded_layers(self) -> list[int]:
+        """Layers whose md array is missing or has missing members (from sysfs)."""
+        return [i for i, n in self._missing_members().items() if n is None or n]
+
+    def failures_tolerated_now(self) -> int:
+        """How many more drive failures the pool survives as it is now.
+
+        Each layer survives its own tolerance less the members it already
+        lacks; a layer that isn't assembled survives none. A RAID6 layer
+        missing one drive still survives one more.
+        """
+        layout = self._layout
+        if not layout or not layout.layers:
+            return 0
+        missing = self._missing_members()
+        left = []
+        for layer in layout.layers:
+            n = missing.get(layer.index)
+            left.append(0 if n is None else max(0, layer.drive_failures_tolerated - n))
+        return min(left)
 
     @property
     def degraded(self) -> bool:
@@ -584,6 +609,7 @@ class Engine:
         return {
             "status": status,
             "degraded_layers": degraded,
+            "failures_tolerated_now": self.failures_tolerated_now(),
             "drives": [
                 {"device": d, "state": drives[d][0], "detail": drives[d][1]} for d in devices
             ],
@@ -1416,8 +1442,20 @@ class Engine:
             raise Degraded(f"layer {names} is degraded: replace the failed drive first")
         if self.on_battery:
             raise OnBattery("the UPS is on battery; try again when power is back")
-        if not self._ups_present() and not opts.no_ups:
-            raise NoUps("no UPS is connected; type no-ups to go ahead without one")
+        if not self._ups_present():
+            # RAID6 layers (5+ drives) keep a bitmap, not a partial parity log,
+            # so a power cut while a drive is missing can damage parity (the
+            # write hole): a UPS is required for every change but a rebuild,
+            # which would only leave the pool short of a drive for longer.
+            # Decided Nov 24, 2026.
+            if plan.kind is not PlanKind.REBUILD and _pool_drives(plan.document) >= 5:
+                raise UpsRequired(
+                    "a UPS is required to change a pool of 5 or more drives, and none is "
+                    "connected; if one protects this machine that Tamarack can't see, "
+                    "set [power] ups = external in /etc/tamarack/engine.conf"
+                )
+            if not opts.no_ups:
+                raise NoUps("no UPS is connected; type no-ups to go ahead without one")
         stale_backup = self.clock() - self.last_backup_confirmed > BACKUP_MAX_AGE
         if plan.kind in NEEDS_BACKUP and stale_backup:
             raise NoRecentBackup("confirm a backup from the last 7 days first")
@@ -1610,6 +1648,13 @@ class Engine:
 def _is_wait(state: JobState) -> bool:
     argv = state.command(state.step, state.cmd)["argv"]
     return bool(argv[:2] == ["mdadm", "--wait"])
+
+
+def _pool_drives(doc: dict[str, Any]) -> int:
+    """How many drives the pool has before or after the plan, whichever is more."""
+    before = doc.get("before") or {}
+    after = doc.get("after") or {}
+    return max(len(before.get("drives", [])), len(after.get("drives", [])))
 
 
 def _rebuilt_layers(doc: dict[str, Any]) -> set[int]:

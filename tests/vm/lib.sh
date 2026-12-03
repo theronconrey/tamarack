@@ -227,13 +227,19 @@ TRANSITION_NOISE='denied +\{ (siginh|rlimitinh|noatsecure) \}'
 FEDORA_POLICY_GAPS='scontext=system_u:system_r:snapperd_t:s0 tcontext=system_u:system_r:init_t:s0 tclass=system|denied +\{ getattr \} for .*comm="mdadm" path="/dev/kmsg"|denied +\{ name_bind \} for .*comm="rpcbind" .*tcontext=system_u:object_r:unreserved_port_t:s0 tclass=udp_socket'
 
 # Every layer keeps md's partial parity log once nothing is reshaping.
+# Every layer's write safety: the partial parity log on RAID5, a
+# write-intent bitmap on RAID6 (md's PPL covers RAID5 only).
 check_ppl() {
-    local md policy
+    local md detail level policy want
     for md in /dev/md/tk-l*; do
         [ -e "$md" ] || continue
         mdadm --wait "$md" >/dev/null 2>&1 || :
-        policy=$(mdadm --detail "$md" | sed -n 's/^ *Consistency Policy : //p')
-        [ "$policy" = ppl ] || fail "$md has consistency policy '$policy', not ppl"
+        detail=$(mdadm --detail "$md")
+        level=$(sed -n 's/^ *Raid Level : //p' <<< "$detail")
+        policy=$(sed -n 's/^ *Consistency Policy : //p' <<< "$detail")
+        want=ppl
+        [ "$level" = raid6 ] && want=bitmap
+        [ "$policy" = "$want" ] || fail "$md ($level) has consistency policy '$policy', not $want"
     done
 }
 

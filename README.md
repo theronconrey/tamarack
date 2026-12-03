@@ -98,8 +98,23 @@ The new drive joins existing layers in order while it has room:
 Widening is an mdadm reshape: the data stays online and readable, and mdadm
 resumes from its checkpoint after a power cut. During the reshape the layer has
 neither PPL nor a bitmap, so a power cut while a drive is also missing can
-damage data: keep the power on (a UPS helps) and let it finish. Growing to five or more drives
-(two-drive protection) is not supported yet.
+damage data: keep the power on (a UPS helps) and let it finish.
+
+Growing to five drives turns on two-drive protection: each single-parity
+layer gains a second parity on the new drive (RAID6), which md computes
+without moving what is already stored; the partial parity log gives way to
+a write-intent bitmap. From six drives on, each RAID6 layer is reshaped onto
+the new drive. Every layer must be able to become RAID6, so a pool with
+space only two or three drives share can't grow to five yet. Changing a
+pool of five or more drives needs a UPS that the machine can see (UPower);
+if one protects it through another system (NUT, say), say so in
+`/etc/tamarack/engine.conf`:
+
+    [power]
+    ups = external
+
+Tamarack can't tell when such a UPS is on battery, so it can't pause a job
+before the battery runs out.
 
 ## Replacing a drive
 

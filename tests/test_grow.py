@@ -171,9 +171,60 @@ def test_too_small_to_join_anything() -> None:
         add(fresh(4, 4), 2)
 
 
-def test_five_drives_not_supported_yet() -> None:
-    with pytest.raises(UnsupportedChange, match="5 or more"):
-        add(fresh(4, 4, 4, 4), 4)
+# --- 4 -> 5 and beyond: two-drive protection (RAID6) ---
+
+
+def test_a_fifth_drive_turns_single_parity_into_double_parity() -> None:
+    four = fresh(4, 4, 4, 4)
+    plan = add(four, 4)
+    (layer,) = plan.after.layers
+    assert layer.level is Level.RAID6 and layer.member_count == 5
+    assert plan.after.drive_failures_tolerated == 2
+    assert plan.after.usable_nominal == four.usable_nominal  # the new drive holds parity
+    lines = render_grow(plan)
+    convert = first(lines, "mdadm --grow /dev/md/tk-l1 --level=6")
+    assert lines[convert] == (
+        "mdadm --grow /dev/md/tk-l1 --level=6 --raid-devices=5 --layout=preserve"
+    )
+    # The spare first, PPL off before the conversion, the bitmap after it.
+    assert first(lines, "mdadm /dev/md/tk-l1 --add /dev/mapper/tk-d5-p2") < convert
+    assert first(lines, "mdadm --grow /dev/md/tk-l1 --consistency-policy=resync") < convert
+    assert first(lines, "mdadm --grow /dev/md/tk-l1 --bitmap=internal") > convert
+    assert not any("--consistency-policy=ppl" in line for line in lines[convert:])
+    assert any("Layer 1: add a second parity on the new drive" in line for line in lines)
+
+
+def test_a_sixth_drive_widens_double_parity_with_the_bitmap_off() -> None:
+    five = add(fresh(4, 4, 4, 4), 4).after
+    plan = add(five, 4)
+    (layer,) = plan.after.layers
+    assert layer.level is Level.RAID6 and layer.member_count == 6
+    assert plan.after.usable_nominal == five.usable_nominal + layer.slice_size
+    lines = render_grow(plan)
+    reshape = first(lines, "mdadm --grow /dev/md/tk-l1 --raid-devices=6")
+    assert lines[reshape].endswith("--layout=normalise")
+    assert first(lines, "mdadm --grow /dev/md/tk-l1 --bitmap=none") < reshape
+    assert first(lines, "mdadm --grow /dev/md/tk-l1 --bitmap=internal") > reshape
+
+
+def test_going_to_five_drives_is_refused_when_a_layer_cant_be_double_parity() -> None:
+    # 4, 4, 8, 8: layer 2 is the extra 4 TB the two 8 TB drives share. A 4 TB
+    # fifth drive has no room for it, and three members aren't enough anyway.
+    with pytest.raises(UnsupportedChange, match="layer 2 can't become RAID6"):
+        add(fresh(4, 4, 8, 8), 4)
+
+
+def test_five_drives_leave_space_only_three_could_share_waiting() -> None:
+    # 8, 8, 8 and 4, 4: as a new pool, the extra 4 TB on the three 8 TB drives
+    # waits for a fourth large drive instead of being a weaker layer.
+    five = fresh(4, 4, 8, 8, 8)
+    assert [layer.level for layer in five.layers] == [Level.RAID6]
+    plan = add(five, 8)  # the fourth 8 TB drive: now four can share it
+    assert [(layer.level, layer.member_count) for layer in plan.after.layers] == [
+        (Level.RAID6, 6),
+        (Level.RAID6, 4),
+    ]
+    assert plan.after.drive_failures_tolerated == 2
 
 
 def test_after_layout_is_valid_and_round_trips() -> None:
