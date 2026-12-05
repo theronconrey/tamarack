@@ -216,6 +216,17 @@ def wait_idle(md: str) -> Command:
     return cmd("mdadm", "--wait", md, tolerate_failure=True)
 
 
+def settle(seconds: int = 5) -> Command:
+    """A short pause before waiting on md.
+
+    After a RAID5 -> RAID6 level change md starts the recovery that writes
+    the second parity a moment later, from its own thread; ``mdadm --wait``
+    called before that finds nothing running and returns at once. The first
+    VM run hit exactly that. The pause gives md the moment it needs.
+    """
+    return cmd("sleep", str(seconds))
+
+
 def health_check(layout: Layout, skip: set[int] | None = None) -> Step:
     indexes = [layer.index for layer in layout.layers if not (skip and layer.index in skip)]
     return Step(
@@ -306,7 +317,11 @@ def widen_step(before: LayoutLayer, after: LayoutLayer) -> Step:
                     f"--raid-devices={width}",
                     "--layout=preserve",
                 ),
+                settle(),
                 wait_idle(md),
+                # Stops the step, harmlessly, if the second parity isn't all
+                # written yet: md takes no bitmap while it is recovering.
+                cmd("mdadm", "--detail", "--test", md),
                 cmd("mdadm", "--grow", md, "--bitmap=internal"),
             ),
             "Single parity (RAID 5) becomes double parity (RAID 6): md writes the second "

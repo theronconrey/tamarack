@@ -189,7 +189,15 @@ def test_a_fifth_drive_turns_single_parity_into_double_parity() -> None:
     # The spare first, PPL off before the conversion, the bitmap after it.
     assert first(lines, "mdadm /dev/md/tk-l1 --add /dev/mapper/tk-d5-p2") < convert
     assert first(lines, "mdadm --grow /dev/md/tk-l1 --consistency-policy=resync") < convert
-    assert first(lines, "mdadm --grow /dev/md/tk-l1 --bitmap=internal") > convert
+    bitmap = first(lines, "mdadm --grow /dev/md/tk-l1 --bitmap=internal")
+    # A pause for md to start writing the second parity, then wait for it,
+    # and stop if the layer isn't whole before md is asked for a bitmap.
+    between = lines[convert + 1 : bitmap]
+    assert between == [
+        "sleep 5",
+        "mdadm --wait /dev/md/tk-l1 || :",
+        "mdadm --detail --test /dev/md/tk-l1",
+    ]
     assert not any("--consistency-policy=ppl" in line for line in lines[convert:])
     assert any("Layer 1: add a second parity on the new drive" in line for line in lines)
 
