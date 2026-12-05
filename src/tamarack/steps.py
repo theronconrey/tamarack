@@ -405,10 +405,14 @@ def expansion_steps(layout: Layout, exp: Expansion, own_drive: int) -> list[Step
             integrity = integrity_open(disk.device, d, [n for n, _, _ in parts])
             steps.append(Step(step.title, step.commands + tuple(integrity), step.note))
     steps += [create_layer_step(layer) for layer in exp.created]
-    if exp.changed:
+    # A layer that gains no space (RAID5 -> RAID6: the new drive holds the
+    # second parity) has nothing for LVM to grow into, and lvextend fails
+    # with "No size change" when nothing at all grew.
+    grown = [w for b, w in exp.joined if w.usable_nominal > b.usable_nominal]
+    if grown or exp.created:
         steps.append(
             grow_volume(
-                grown=[md_device(w.index) for _, w in exp.joined],
+                grown=[md_device(w.index) for w in grown],
                 created=[md_device(layer.index) for layer in exp.created],
             )
         )

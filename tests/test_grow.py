@@ -200,6 +200,10 @@ def test_a_fifth_drive_turns_single_parity_into_double_parity() -> None:
     ]
     assert not any("--consistency-policy=ppl" in line for line in lines[convert:])
     assert any("Layer 1: add a second parity on the new drive" in line for line in lines)
+    # No space gained, so nothing for LVM or Btrfs to grow into.
+    assert not any(
+        line.startswith(("pvresize", "lvextend", "btrfs filesystem resize")) for line in lines
+    )
 
 
 def test_a_sixth_drive_widens_double_parity_with_the_bitmap_off() -> None:
@@ -209,6 +213,7 @@ def test_a_sixth_drive_widens_double_parity_with_the_bitmap_off() -> None:
     assert layer.level is Level.RAID6 and layer.member_count == 6
     assert plan.after.usable_nominal == five.usable_nominal + layer.slice_size
     lines = render_grow(plan)
+    assert first(lines, "lvextend --extents +100%FREE tamarack/data") > 0
     reshape = first(lines, "mdadm --grow /dev/md/tk-l1 --raid-devices=6")
     assert lines[reshape].endswith("--layout=normalise")
     assert first(lines, "mdadm --grow /dev/md/tk-l1 --bitmap=none") < reshape
