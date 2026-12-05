@@ -9,7 +9,7 @@
 . "$(dirname "$0")/lib.sh"
 trap cleanup EXIT
 
-make_drives 6 1024
+make_drives 6 1536  # 1 GiB usable is the minimum, after 18 MiB of reserves
 start_engine
 d=("${DRIVES[@]}")
 drive create "${d[0]}" "${d[1]}" "${d[2]}" "${d[3]}"

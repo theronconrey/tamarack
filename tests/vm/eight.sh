@@ -6,7 +6,7 @@
 . "$(dirname "$0")/lib.sh"
 trap cleanup EXIT
 
-make_drives 8 768
+make_drives 8 1280  # 1 GiB usable is the minimum, after 18 MiB of reserves
 start_engine
 printf '[power]\nups = external\n' >> /etc/tamarack/engine.conf
 d=("${DRIVES[@]}")
