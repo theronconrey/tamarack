@@ -29,8 +29,6 @@ polkit authorization and a dry run the user has seen.
 
 - Network-facing APIs (Cockpit is the remote path; the REST gateway is v2).
 - Running anything without a plan (no free-form commands over D-Bus).
-- Two-drive protection layouts (5+ drives), which the planners don't
-  produce yet.
 
 ## 2. Components
 
@@ -743,7 +741,17 @@ Settled:
 Open:
 
 - **PPL's write cost on real disks.**
-- **Two-drive protection** (5+ drives) in grow.
+- **Two-drive protection, the rest of it.** Built: new pools of 5+ drives,
+  growing 4 → 5 (each RAID5 layer gains a second parity on the new drive,
+  mdadm's "-6" layout, with no restripe) and 5 → more (a RAID6 reshape with
+  the bitmap off, normalising the layout), health that counts what a
+  degraded RAID6 layer still survives (`failures_tolerated_now`), and the
+  UPS rule: every change but a rebuild to a pool of 5+ drives needs a UPS
+  (`UpsRequired`; no option skips it; `[power] ups = external` in
+  engine.conf when one protects the machine through another system). Still
+  to come: a scrub after every unclean shutdown, and a dirty, degraded
+  RAID6 layer waiting for a person, with Cockpit's offer to continue
+  (decision 5, Nov 24, 2026).
 - **The Cockpit page** as the main client (track 5).
 - **Late-arriving drives.** If a pool drive appears after boot has opened
   the integrity mappings, nothing opens its mapping later; the engine could

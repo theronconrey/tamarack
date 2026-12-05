@@ -464,6 +464,8 @@ test("setting up offers the drives the engine allows, ticking only the suggested
     assert.equal(S.setupPreview(0).ok, false);
     assert.match(S.setupPreview(1).text, /not a dead drive/);
     assert.match(S.setupPreview(3).text, /any one drive fails/);
+    assert.match(S.setupPreview(4).text, /any one drive fails/);
+    assert.match(S.setupPreview(5).text, /any two drives fail\. Pools this size need a UPS/);
 });
 
 test("each kind of change asks the engine for its plan with the right call", () => {
@@ -654,4 +656,25 @@ test("a layer rebuilding, running short or not assembled says so", () => {
 test("partitions are named the way the kernel names them", () => {
     assert.equal(S.partitionPath("/dev/sda", 2), "/dev/sda2");
     assert.equal(S.partitionPath("/dev/nvme0n1", 2), "/dev/nvme0n1p2");
+});
+
+// --- pools of 5 or more drives -------------------------------------------------------
+
+test("a pool that still survives another failure says so, without the alarm", () => {
+    const h = health("degraded", { "/dev/sdc": "missing" });
+    const spare = JSON.parse(h);
+    spare.failures_tolerated_now = 1;
+    const b = S.banner(S.read(props({ Health: JSON.stringify(spare) })));
+    assert.equal(b.tone, "warning");
+    assert.match(b.text, /^Every file is still readable, and the pool can survive one more drive failure\. Replace it soon\./);
+    spare.failures_tolerated_now = 0;
+    const c = S.banner(S.read(props({ Health: JSON.stringify(spare) })));
+    assert.equal(c.tone, "danger");
+    assert.match(c.text, /another failure now would lose data/);
+});
+
+test("a UPS required for 5+ drives is said plainly, with no way to skip it", () => {
+    const e = S.planError({ name: "io.github.theronconrey.Tamarack1.Error.UpsRequired", message: "x" });
+    assert.equal(e.fix, "");
+    assert.match(e.text, /^Pools of 5 or more drives are changed only with a UPS/);
 });

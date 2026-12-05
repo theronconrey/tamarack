@@ -797,7 +797,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     gi.require_version("Gio", "2.0")
     from gi.repository import Gio, GLib
 
-    from .runner import CONFIG_FILE, SubprocessRunner, execution_enabled
+    from .runner import CONFIG_FILE, SubprocessRunner, execution_enabled, ups_external
     from .udisks import DriveRecords, UDisksDrives
 
     system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
@@ -812,7 +812,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.state_dir,
         drives,
         on_battery=on_battery,
-        ups_present=ups_present,
+        ups_present=lambda: ups_external() or ups_present(),
         runner=runner,
         meta=DriveRecords(drives),
     )

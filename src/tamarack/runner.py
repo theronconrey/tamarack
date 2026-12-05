@@ -115,6 +115,27 @@ def read_meta(device: str, directories: Iterable[str] = PROGRAM_DIRS) -> str:
     return completed.stdout
 
 
+def ups_external(path: str = CONFIG_FILE) -> bool:
+    """True if the admin config says ``[power] ups = external``.
+
+    That is the administrator's word that a UPS protects this machine which
+    UPower can't see (one managed by NUT on another machine, say). Tamarack
+    then counts a UPS as present, but it can't tell when the machine is on
+    battery, so it can't pause a job before the UPS runs out. Read on every
+    call, so a change needs no restart.
+    """
+    parser = configparser.ConfigParser()
+    try:
+        with open(path, encoding="utf-8") as f:
+            parser.read_file(f)
+    except FileNotFoundError:
+        return False
+    except (OSError, configparser.Error, UnicodeDecodeError) as exc:
+        log.error("%s cannot be read, so no external UPS is assumed: %s", path, exc)
+        return False
+    return parser.get("power", "ups", fallback="").strip().lower() == "external"
+
+
 def execution_enabled(path: str = CONFIG_FILE) -> bool:
     """True only if the admin config says ``[execution] enabled = yes``."""
     parser = configparser.ConfigParser()

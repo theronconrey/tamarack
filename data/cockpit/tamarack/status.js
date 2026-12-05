@@ -201,10 +201,17 @@ function banner(model, job) {
                 };
             }
         }
+        // A RAID6 pool missing one drive still survives one more failure:
+        // say so, and don't sound the alarm for it (Health.failures_tolerated_now).
+        const spareTolerance = model.health.failures_tolerated_now || 0;
         return {
-            tone: "danger",
+            tone: spareTolerance ? "warning" : "danger",
             title: missing.length === 1 ? missing[0].label + " has failed" : "A drive has failed",
-            text: "Every file is still readable, but another failure now would lose data. " + next,
+            text: (spareTolerance
+                ? "Every file is still readable, and the pool can survive " +
+                  (spareTolerance === 1 ? "one more drive failure" : spareTolerance + " more drive failures") +
+                  ". Replace it soon. "
+                : "Every file is still readable, but another failure now would lose data. ") + next,
             action,
         };
     }
@@ -647,6 +654,14 @@ function setupPreview(count) {
                 "not a dead drive. You can add a second drive later.",
         };
     }
+    if (count >= 5) {
+        return {
+            ok: true,
+            text: "With " + count + " drives, every file stays readable even if any two drives fail. " +
+                "Pools this size need a UPS (battery backup) connected. " +
+                "The plan shows exactly how much space you'll have.",
+        };
+    }
     return {
         ok: true,
         text: "With " + count + " drives, every file stays readable if any one drive fails. " +
@@ -729,6 +744,15 @@ function planError(error) {
                 "the change carries on afterwards, but a UPS keeps the drives from stopping mid-write.",
             fix: "no-ups",
             fixLabel: "Go ahead without a UPS",
+        };
+    }
+    if (short === "UpsRequired") {
+        return {
+            text: "Pools of 5 or more drives are changed only with a UPS (battery backup) connected: " +
+                "they protect against two failed drives, and a power cut in the middle of a change " +
+                "could damage that protection. Connect a UPS this machine can see, then try again.",
+            fix: "",
+            fixLabel: "",
         };
     }
     if (short === "NoRecentBackup") {
