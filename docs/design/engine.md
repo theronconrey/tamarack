@@ -121,7 +121,14 @@ after research on other hardware (project notes).
   firmware RAID members; host-managed SMR drives; sectors other than 512 or
   4096 bytes; no identity, or an identity two drives report; SMART failing;
   a drive that holds a Tamarack pool (an import flow comes later); a drive
-  something is using.
+  something is using. "Using" is decided three ways, because no one of them
+  sees everything: what UDisks2 reports on the drive and its partitions (a
+  mount, swap, an md member, an unlocked encrypted volume); every mount and
+  swap but the pool's own, followed down to whole drives the way the
+  system's are (`system.busy_disks`), which is what finds a mounted volume
+  under LVM or the second drive of a btrfs; and the kernel's holders of the
+  drive and its partitions (`/sys/class/block/X/holders`), which finds an
+  active volume group that nothing has mounted.
 - **Warned:** existing data, described ("2.00 TB NTFS partition 'Photos'");
   no SMART data; about five years or more of use.
 - **Suggested:** everything else.
