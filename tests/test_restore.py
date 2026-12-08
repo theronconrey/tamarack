@@ -82,6 +82,10 @@ def test_restored_names() -> None:
     assert restored_name(".bashrc", LABEL, 1, False) == ".bashrc (from 2026-11-20 14.00)"
     long = restored_name("é" * 200 + ".jpg", LABEL, 1, False)
     assert len(long.encode()) <= NAME_MAX and long.endswith(" (from 2026-11-20 14.00).jpg")
+    # A dot early in a long name is not a file type: the tag goes last, and the
+    # name is cut to fit (it used to come out longer than a name may be).
+    dotted = restored_name("x." + "e" * 250, LABEL, 1, False)
+    assert len(dotted.encode()) <= NAME_MAX and dotted.endswith(" (from 2026-11-20 14.00)")
 
 
 def test_restore_a_file_next_to_the_original(trees: tuple[Path, Path]) -> None:
