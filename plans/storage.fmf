@@ -2,7 +2,7 @@
 #
 # The VM test matrix (docs/design/engine.md, section 10). Runs on Testing
 # Farm through Packit, or locally with `tmt run` (it provisions a VM).
-# Three plans, three VMs: Testing Farm runs each plan on its own machine,
+# Four plans, four VMs: Testing Farm runs each plan on its own machine,
 # in parallel, so the matrix takes as long as its slowest group (about 25
 # minutes of tests) instead of all of them in a row.
 # Every test runs with SELinux enforcing, on RAM-backed scsi_debug drives
@@ -46,3 +46,9 @@ execute:
     discover:
         how: fmf
         filter: "tag:vm-integrity"
+
+/raid6:
+    summary: Five drives and more, two-drive protection
+    discover:
+        how: fmf
+        filter: "tag:vm-raid6"

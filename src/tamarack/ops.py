@@ -31,6 +31,8 @@ ALLOWED_PROGRAMS = frozenset(
         "partprobe",
         "pvcreate",
         "pvresize",
+        # Only as steps.settle(): a pause for md to start what a level change set off.
+        "sleep",
         "snapper",
         "systemctl",
         "tamarack-meta",

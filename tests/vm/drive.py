@@ -175,6 +175,8 @@ def main(argv: list[str]) -> None:
         call(ROOT, MANAGER, "ConfirmBackup")
     elif command == "tolerated":
         print(get(ROOT, MANAGER, "DriveFailuresTolerated"))
+    elif command == "tolerated-now":  # how many more failures the pool survives now
+        print(json.loads(get(ROOT, MANAGER, "Health"))["failures_tolerated_now"])
     elif command == "degraded":
         print(get(ROOT, MANAGER, "Degraded"))
     elif command == "health":  # ok | warning | degraded | none
