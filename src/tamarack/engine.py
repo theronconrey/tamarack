@@ -1356,8 +1356,13 @@ class Engine:
         count = len(state.steps)
         step = min(state.step, count)
         title = state.steps[step - 1]["title"] if step else ""
-        if state.ended:
+        if state.ended and self._running != job_id:
             status = state.result
+        elif state.ended:
+            # The journal is closed, but job_finished has not yet recorded the
+            # new layout or the boot lines: a client told "completed" now would
+            # read the old ones.
+            status = "running"
         elif self._running == job_id:
             status = "waiting" if state.in_doubt and _is_wait(state) else "running"
         else:

@@ -63,6 +63,9 @@ done
 journalctl -u tamarack-engine -b --no-pager | grep -q "came back: re-adding it" \
     || fail "the engine did not log the re-add"
 mdadm --wait /dev/md/tk-l1 || :
+# The array is whole before the engine's job ends: until it does, the layout
+# still names the drive by the path it had before it was pulled.
+drive wait-idle
 [ "$(drive health)" = ok ] || fail "health is $(drive health) after the re-add"
 check_data
 check_ppl

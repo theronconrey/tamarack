@@ -446,6 +446,9 @@ def test_execute_a_create_plan(tmp_path: Path) -> None:
         e.plan_create(["/dev/sdc"])
     report = run.run()
     assert report.state == "completed"
+    # The journal is closed but the layout is not recorded yet: a client that
+    # was told "completed" here would read the old layout and boot lines.
+    assert e.layout is None and e.job_status("1").state == "running"
     assert e.job_finished("1", report) == report
     assert e.state == "idle" and e.layout is not None
     assert [d.device for d in e.layout.drives] == ["/dev/sda", "/dev/sdb"]

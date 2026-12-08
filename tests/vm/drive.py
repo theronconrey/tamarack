@@ -159,6 +159,12 @@ def main(argv: list[str]) -> None:
     elif command == "resume":
         call(args[0], JOB, "Resume", GLib.Variant("(a{sv})", ({},)))
         follow(args[0])
+    elif command == "wait-idle":  # until no job is running (one the engine started itself)
+        deadline = time.monotonic() + JOB_TIMEOUT
+        while get(ROOT, MANAGER, "ActiveJob") != "/":
+            if time.monotonic() > deadline:
+                sys.exit("drive.py: a job is still running")
+            time.sleep(1)
     elif command == "state":
         print(get(args[0], JOB, "State"))
     elif command == "replace":
