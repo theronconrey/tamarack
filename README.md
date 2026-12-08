@@ -32,7 +32,8 @@ Pre-alpha. Not for drives holding data you care about.
 - **Testing**: unit and D-Bus tests in Fedora CI on every pull request, and
   Packit Copr builds plus a tmt VM matrix ([`plans/`](plans),
   [`tests/vm/`](tests/vm)) that runs on Testing Farm with SELinux
-  enforcing, on three VMs in parallel. The matrix passes (11 tests:
+  enforcing, on three VMs in parallel. The matrix passes
+  ([`tests/vm/main.fmf`](tests/vm/main.fmf) lists its tests, among them
   create, grow, mixed sizes, a pulled drive, silent corruption, an
   interrupted reshape, an online swap, one drive to two, recovery by hand,
   NFS, the Cockpit page, and a reboot). Execution stays for throwaway
@@ -40,9 +41,8 @@ Pre-alpha. Not for drives holding data you care about.
 
 ## Roadmap
 
-Next: the rest of the Cockpit page (the guided drive changes),
-then a Fedora bootc image and
-bring-up on the TerraMaster F4-425 Pro. After that, roughly in order:
+Next: a Fedora bootc image and bring-up on the TerraMaster F4-425 Pro.
+After that, roughly in order:
 
 - automatic checks after an unclean or degraded start, with a plain-words
   list of any damaged files;
@@ -212,7 +212,7 @@ pull request.
 
 The engine is the part that changes disks: a system service,
 `tamarack-engine.service`, on the D-Bus system bus as
-`io.github.theronconrey.Tamarack1`. A client (a Cockpit page, later the CLI)
+`io.github.theronconrey.Tamarack1`. A client (the Cockpit page, or the CLI)
 works with it in four steps:
 
 1. **Plan.** `PlanCreate`, `PlanAdd`, `PlanReplace` or `PlanRebuild` returns

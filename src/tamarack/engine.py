@@ -12,8 +12,8 @@ Executing a plan turns it into a job (``tamarack.job``) run through the
 ``authorize_*`` method validates the request and names the polkit action to
 check; the matching action method validates again (time passes during
 authentication) and applies every safety check. An engine built without a
-runner, as the service is until the VM test matrix passes, refuses to
-execute anything.
+runner, as the service is unless /etc/tamarack/engine.conf turns execution
+on, refuses to execute anything.
 """
 
 from __future__ import annotations

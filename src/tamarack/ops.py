@@ -2,7 +2,7 @@
 """Structured commands and steps.
 
 Every change Tamarack plans is a list of Steps, and every Step holds Commands:
-argument vectors, never shell strings. The engine will run them with
+argument vectors, never shell strings. The engine runs them with
 ``subprocess.run(argv)`` (no shell); the dry run renders them as shell text
 only for people to read, quoting every argument.
 

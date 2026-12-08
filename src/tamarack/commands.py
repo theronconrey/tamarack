@@ -2,8 +2,9 @@
 """Turn a Plan into the steps that would build it.
 
 Steps hold structured commands (see ``ops``); ``render`` shows them as a dry
-run. This module only produces data and text. Nothing here runs a command: execution,
-the step journal and resume logic come later, behind a mandatory dry run.
+run. This module only produces data and text. Nothing here runs a command:
+the engine does that, from a reviewed plan, through ``tamarack.job`` and
+``tamarack.runner``.
 """
 
 from __future__ import annotations
