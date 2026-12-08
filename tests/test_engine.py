@@ -803,7 +803,7 @@ def test_a_replace_journaled_before_the_rename_still_lets_the_old_drive_go(tmp_p
     retire = titles.index("Take the old drive out of the pool")
     doc["steps"][retire]["title"] = "Retire the old drive"  # as journaled before Dec 2026
     e.drives.drives.pop("/dev/sda")  # type: ignore[attr-defined]
-    gate = e._gate("9", doc)
+    gate, _ = e._checks("9", doc)
     assert gate(retire + 2) is None  # after retiring, the old drive may be gone
     assert gate(retire + 1) is not None and "/dev/sda" in str(gate(retire + 1))
 
@@ -815,6 +815,95 @@ def test_a_missing_drive_pauses_the_job(tmp_path: Path) -> None:
     e.runner = FakeRunner(cut=lambda i, a: i == 0 and drives.pop("/dev/sdb") and False)
     report = e.execute(plan.id, plan.digest, opts(plan)).run()
     assert report.state == "paused" and "/dev/sdb is missing" in report.message
+
+
+def cut_in_step_one(tmp_path: Path, at: int = 0) -> tuple[Engine, list[tuple[str, ...]]]:
+    """A create plan on sda and sdb, power cut during command ``at`` of step 1.
+
+    The first command is ``parted mklabel``, which resume simply runs again.
+    """
+    e = run_engine(tmp_path, runner=FakeRunner(cut=lambda i, a: i == at))
+    plan = e.plan_create(["/dev/sda", "/dev/sdb"])
+    planned = [tuple(c["argv"]) for s in plan.document["steps"] for c in s["commands"]]
+    assert len(plan.document["steps"][0]["commands"]) > at + 1
+    with pytest.raises(PowerCut):
+        e.execute(plan.id, plan.digest, opts(plan)).run()
+    e.job_finished("1", None)
+    e.runner = FakeRunner()
+    return e, planned
+
+
+def test_resume_after_a_power_cut_refuses_a_path_that_is_now_another_drive(
+    tmp_path: Path,
+) -> None:
+    # The review's case: cut while partitioning, and at the next boot /dev/sdb
+    # is a different drive. Resume must not re-run parted on it.
+    e, planned = cut_in_step_one(tmp_path)
+    drives = e.drives.drives  # type: ignore[attr-defined]
+    drives["/dev/sdb"], drives["/dev/sdc"] = drives["/dev/sdc"], drives["/dev/sdb"]
+    with pytest.raises(DriveChanged, match="/dev/sdb is now serial:C") as refused:
+        e.resume_job("1", {})
+    assert "make a new plan" not in str(refused.value) and "abandon" in str(refused.value)
+    assert e.runner.calls == []  # type: ignore[union-attr]
+    assert e.state == "paused" and e.active_job == "1"
+    # With the drives back where they were, it finishes.
+    drives["/dev/sdb"], drives["/dev/sdc"] = drives["/dev/sdc"], drives["/dev/sdb"]
+    report = e.resume_job("1", {}).run()
+    assert report.state == "completed"
+    assert e.runner.calls == planned  # type: ignore[union-attr]
+
+
+def test_a_drive_that_moves_during_resume_stops_the_rest_of_the_step(tmp_path: Path) -> None:
+    e, planned = cut_in_step_one(tmp_path)
+    drives = e.drives.drives  # type: ignore[attr-defined]
+    # Resume starts with the drives right; sdb goes while the rerun command runs.
+    e.runner = FakeRunner(cut=lambda i, a: i == 0 and drives.pop("/dev/sdb") and False)
+    report = e.resume_job("1", {}).run()
+    assert report.state == "paused" and "/dev/sdb is missing" in report.message
+    assert e.runner.calls == [planned[0]]
+    e.job_finished("1", report)
+    assert load(str(Path(e.state_dir) / "jobs" / "1.jsonl")).step_open
+    with pytest.raises(NotBetweenSteps):
+        e.cancel_job("1")
+
+
+def test_abandon_frees_a_job_stuck_inside_a_step(tmp_path: Path) -> None:
+    e, _ = cut_in_step_one(tmp_path)
+    drives = e.drives.drives  # type: ignore[attr-defined]
+    del drives["/dev/sdb"]
+    with pytest.raises(DriveChanged):
+        e.resume_job("1", {})
+    with pytest.raises(Busy):
+        e.plan_create(["/dev/sdc"])
+    assert parse_resume_options({"resolution": "abandon"}) is Resolution.ABANDON
+    # Not held up by the drives, or by the battery: it runs nothing.
+    e._on_battery = lambda: True
+    report = e.resume_job("1", {"resolution": "abandon"}).run()
+    assert report.state == "failed" and "given up at step 1" in report.message
+    assert e.runner.calls == []  # type: ignore[union-attr]
+    e.job_finished("1", report)
+    assert e.state == "idle" and e.layout is None
+    e._on_battery = lambda: False
+    assert e.plan_create(["/dev/sdc"]).kind.value == "create"
+
+
+def test_a_cancel_request_does_not_break_on_a_pause_inside_a_step(tmp_path: Path) -> None:
+    holder: dict[str, Any] = {}
+
+    def cut(i: int, argv: tuple[str, ...]) -> bool:
+        if i == 0:
+            holder["e"].cancel_job("1")  # takes effect at the next step boundary
+            del holder["e"].drives.drives["/dev/sdb"]  # but the check stops it first
+        return False
+
+    e = run_engine(tmp_path, runner=FakeRunner(cut=cut))
+    holder["e"] = e
+    plan = e.plan_create(["/dev/sda", "/dev/sdb"])
+    report = e.execute(plan.id, plan.digest, opts(plan)).run()
+    assert report.state == "paused" and "/dev/sdb is missing" in report.message
+    final = e.job_finished("1", report)
+    assert final is not None and final.state == "paused"
+    assert e.state == "paused" and e.active_job == "1"
 
 
 def test_resume_options() -> None:

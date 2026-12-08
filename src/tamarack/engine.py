@@ -41,7 +41,7 @@ from .commands import MOUNT_POINT, SHARES, build_steps, integrity_device_name
 from .grow import plan_add_drive
 from .identity import DriveChanged as IdentityChanged
 from .identity import verify
-from .job import Observer, Report, Resolution, Result, Runner, resume, start
+from .job import Gate, Observer, Report, Resolution, Result, Runner, resume, start
 from .job import cancel as cancel_journal
 from .journal import JobState, JournalError, journal_path, load
 from .layout import Disk, Layout, layout_from_plan
@@ -278,7 +278,7 @@ def parse_resume_options(options: dict[str, Any]) -> Resolution | None:
     try:
         return Resolution(options["resolution"])
     except ValueError:
-        raise InvalidArgument('resolution must be "done" or "rerun"') from None
+        raise InvalidArgument('resolution must be "done", "rerun" or "abandon"') from None
 
 
 @dataclass(frozen=True)
@@ -1033,7 +1033,7 @@ class Engine:
 
         Decided Nov 24, 2026: no question asked, since nothing is erased.
         Still only with execution on, no other job, the drive's identity
-        checked again before every step, and not on battery.
+        checked again before every command, and not on battery.
         """
         if self.runner is None:
             return None
@@ -1058,8 +1058,10 @@ class Engine:
         runner = self.runner
         log.info("%s is a pool drive that came back: re-adding it (job %s)", device, job_id)
 
+        gate, check = self._checks(job_id, doc)
+
         def work(observer: Observer | None) -> Report:
-            return start(doc, job_id, path, runner, self._gate(job_id, doc), observer=observer)
+            return start(doc, job_id, path, runner, gate, observer=observer, check=check)
 
         return JobRun(self, job_id, work)
 
@@ -1087,8 +1089,10 @@ class Engine:
             self._session_jobs.add(job_id)
         doc, runner = plan.document, self._require_runner()
 
+        gate, check = self._checks(job_id, doc)
+
         def work(observer: Observer | None) -> Report:
-            return start(doc, job_id, path, runner, self._gate(job_id, doc), observer=observer)
+            return start(doc, job_id, path, runner, gate, observer=observer, check=check)
 
         return JobRun(self, job_id, work)
 
@@ -1100,8 +1104,14 @@ class Engine:
     def resume_job(self, job_id: str, options: dict[str, Any]) -> JobRun:
         state = self._resumable(job_id)
         resolution = parse_resume_options(options)
-        if self.on_battery:
-            raise OnBattery("the UPS is on battery; resume when power is back")
+        if resolution is not Resolution.ABANDON:
+            if self.on_battery:
+                raise OnBattery("the UPS is on battery; resume when power is back")
+            # Say why at once, rather than start a job that pauses again. The
+            # check before every command is still what keeps the drives safe.
+            _, check = self._checks(job_id, state.plan)
+            if reason := check(state.step):
+                raise DriveChanged(reason)
         return self._claim(job_id, state.plan, authorized=True, resolution=resolution)
 
     def reattach_runs(self) -> list[JobRun]:
@@ -1148,7 +1158,12 @@ class Engine:
             self.sync_boot()
         if job_id in self._cancel_requested and report is not None and report.state == "paused":
             self._cancel_requested.discard(job_id)
-            return cancel_journal(self._journal(job_id))
+            try:
+                return cancel_journal(self._journal(job_id))
+            except JournalError:
+                # Paused inside a step (a drive check stopped it before the
+                # step boundary the cancel was waiting for): it stays paused.
+                return report
         self._cancel_requested.discard(job_id)
         return report
 
@@ -1440,6 +1455,14 @@ class Engine:
             try:
                 for index, disk in enumerate(layout.drives):
                     if any(d == index for d, _ in boot_members(layout)):
+                        # The path must still be this drive: after names move,
+                        # another drive's partitions must not get its lines.
+                        found = self.drives.present([disk.device]).get(disk.device)
+                        if disk.identity and found != disk.identity:
+                            raise BootError(
+                                f"{disk.device} is not the drive in the layout "
+                                f"({found or 'missing'}, not {disk.identity})"
+                            )
                         for number, uuid in self.drives.partition_uuids(disk.device).items():
                             uuids[(index, number)] = uuid
                 ours = boot_lines(layout, uuids)
@@ -1564,29 +1587,47 @@ class Engine:
         if plan.kind in NEEDS_BACKUP and stale_backup:
             raise NoRecentBackup("confirm a backup from the last 7 days first")
 
-    def _gate(self, job_id: str, doc: dict[str, Any]) -> Callable[[int], str | None]:
-        """Checks before every step; a reason pauses the job."""
+    def _checks(self, job_id: str, doc: dict[str, Any]) -> tuple[Gate, Gate]:
+        """The job's gate (before every step) and check (before every command).
+
+        Both return a reason to pause. The check is the drives only: every
+        drive the plan needs is at its path with the identity the plan
+        recorded. It runs before each command, so a path that names another
+        drive after a reboot or a re-plug is never written to, in the middle
+        of a step as between steps. The gate adds what only applies between
+        steps: a cancel request, and waiting out a power failure.
+        """
         expected = expected_drives(doc)
         leaving = {d["device"] for d in doc["drives"] if d["role"] == LEAVE}
         titles = [step["title"] for step in doc["steps"]]
         retire = next((i + 1 for i, t in enumerate(titles) if t in RETIRE_TITLES), 0)
+
+        def check(step: int) -> str | None:
+            # A replaced drive may be pulled once it is retired.
+            need = [e for e in expected if not (retire and step > retire and e.device in leaving)]
+            try:
+                verify(need, self.drives.present([e.device for e in need]))
+            except IdentityChanged as exc:
+                # Not "make a new plan": nothing can be planned while this
+                # job is unfinished.
+                detail = str(exc).removesuffix(": make a new plan")
+                return (
+                    f"{detail}. This change only goes on with the same drives where they "
+                    f"were: put them back and resume, or end it (cancel between steps; "
+                    f"inside a step, resume with abandon)"
+                )
+            except EngineError as exc:
+                return f"the drives could not be checked: {exc}"
+            return None
 
         def gate(step: int) -> str | None:
             if job_id in self._cancel_requested:
                 return "cancel requested"
             if self.on_battery:
                 return "the UPS is on battery; resume when power is back"
-            # A replaced drive may be pulled once it is retired.
-            need = [e for e in expected if not (retire and step > retire and e.device in leaving)]
-            try:
-                verify(need, self.drives.present([e.device for e in need]))
-            except IdentityChanged as exc:
-                return str(exc)
-            except EngineError as exc:
-                return f"the drives could not be checked: {exc}"
-            return None
+            return check(step)
 
-        return gate
+        return gate, check
 
     def _claim(
         self,
@@ -1601,7 +1642,8 @@ class Engine:
                 raise Busy(f"job {self._running} is running")
             self._running = job_id
             self._session_jobs.add(job_id)
-        path, gate = self._journal(job_id), self._gate(job_id, doc)
+        path = self._journal(job_id)
+        gate, check = self._checks(job_id, doc)
 
         def work(observer: Observer | None) -> Report:
             return resume(
@@ -1611,6 +1653,7 @@ class Engine:
                 gate=gate,
                 resolution=resolution,
                 observer=observer,
+                check=check,
             )
 
         return JobRun(self, job_id, work)
