@@ -40,6 +40,11 @@ udp=n
 _NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 # Host names and NFS wildcards (*.lan); nothing that could close or add options.
 _HOST = re.compile(r"[A-Za-z0-9*?]([A-Za-z0-9*?.-]{0,252})")
+# An address or network as ``ipaddress`` writes it: digits, hex, ':' and '.',
+# then the prefix. Python accepts an IPv6 zone ("fe80::1%eth0") and allows
+# any character in it, spaces and parentheses included, so what it returns
+# is checked like a host name is: it goes into the exports file as it stands.
+_ADDRESS = re.compile(r"[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}")
 SQUASH = ("root", "all", "none")
 SEC_SYS_NOTE = (
     "sec=sys trusts the user IDs each client sends: anyone in control of an "
@@ -98,9 +103,16 @@ def _is_wide(client: str) -> bool:
 
 def validate_client(client: str) -> str:
     try:
-        return str(ipaddress.ip_network(client, strict=False))
+        network = str(ipaddress.ip_network(client, strict=False))
     except ValueError:
-        pass
+        network = ""
+    if network:
+        if not _ADDRESS.fullmatch(network):
+            raise ShareError(
+                f"not an address or network a share can use: {client!r} "
+                "(an IPv6 zone, the part after %, means nothing to another machine)"
+            )
+        return network
     if not _HOST.fullmatch(client):
         raise ShareError(f"not an address, network or host name: {client!r}")
     return client
@@ -156,18 +168,20 @@ def exports(shares: list[Share]) -> str:
 
 
 def load(text: str) -> list[Share]:
+    """The stored shares. Names and clients are checked again: they go into
+    the exports file, whoever wrote the state file."""
     data = json.loads(text)
-    return [
-        Share(
-            d["name"],
-            tuple(d["clients"]),
-            bool(d["read_only"]),
-            d["squash"],
-            int(d["uid"]),
-            int(d["gid"]),
+    shares = []
+    for d in data["shares"]:
+        if not _NAME.fullmatch(d["name"]) or d["squash"] not in SQUASH:
+            raise ShareError(f"not a share: {d['name']!r}")
+        clients = tuple(validate_client(c) for c in d["clients"])
+        shares.append(
+            Share(
+                d["name"], clients, bool(d["read_only"]), d["squash"], int(d["uid"]), int(d["gid"])
+            )
         )
-        for d in data["shares"]
-    ]
+    return shares
 
 
 def dump(shares: list[Share]) -> str:

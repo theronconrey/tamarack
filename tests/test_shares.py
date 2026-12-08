@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import random
+import re
 from pathlib import Path
 from typing import Any
 
@@ -240,3 +242,65 @@ def test_the_engine_keeps_nfs_v4_only_at_start(tmp_path: Path) -> None:
     conf.write_text("")  # an upgrade from a package that owned the file
     e.keep_nfs_v4_only()
     assert "vers3=n" in conf.read_text()
+
+
+# --- nothing a client is called can change what the exports file says ----------
+
+# An IPv6 zone may hold any character as far as Python's ipaddress cares.
+INJECTIONS = [
+    "fe80::1%eth0",
+    "fe80::1%x *(rw,no_root_squash,insecure) y",
+    "fe80::1%x(rw,no_root_squash)",
+    "fe80::1%x\ny",
+    "::1%\t*(rw)",
+    "10.0.0.1(rw)",
+    "10.0.0.0/24 *(rw)",
+    "host(rw,no_root_squash)",
+    "host *",
+    "host,other",
+    "@netgroup",
+    "",
+]
+
+
+@pytest.mark.parametrize("client", INJECTIONS)
+def test_a_client_that_could_add_to_the_exports_line_is_refused(client: str) -> None:
+    with pytest.raises(ShareError):
+        make_share("docs", {"clients": [client]})
+
+
+CLIENT_PIECES = [
+    "10.0.0.5", "192.168.1.0/24", "fe80::1", "2001:db8::/32", "::1", "%", "eth0", "nas", ".lan",
+    "*", "?", "-", " ", "(", ")", ",", "rw", "no_root_squash", "\n", "\t", "/", "#", "=", "@", "é",
+]  # fmt: skip
+SAFE_CLIENT = re.compile(r"[A-Za-z0-9*?.:/-]+")
+
+
+@pytest.mark.parametrize("seed", range(1, 3001))
+def test_an_accepted_client_is_one_plain_word_in_the_exports_file(seed: int) -> None:
+    rng = random.Random(seed)
+    clients = [
+        "".join(rng.choice(CLIENT_PIECES) for _ in range(rng.randrange(1, 4)))
+        for _ in range(rng.randrange(1, 4))
+    ]
+    try:
+        share = make_share("docs", {"clients": clients, "read-only": True})
+    except ShareError:
+        return
+    for client in share.clients:
+        assert SAFE_CLIENT.fullmatch(client), f"seed {seed}: {client!r}"
+    text = exports([share])
+    lines = [line for line in text.splitlines() if not line.startswith("#")]
+    options = "(ro,sync,no_subtree_check,sec=sys,root_squash)"
+    assert lines == [f"{share.path} " + " ".join(c + options for c in share.clients)], (
+        f"seed {seed}"
+    )
+    # And what is stored reads back as the same share.
+    assert load(dump([share])) == [share], f"seed {seed}"
+
+
+def test_stored_shares_are_checked_when_they_are_read() -> None:
+    good = make_share("docs", {"clients": ["10.0.0.5"]})
+    stored = dump([good]).replace("10.0.0.5/32", "fe80::1%x *(rw,no_root_squash)")
+    with pytest.raises(ShareError):
+        load(stored)
