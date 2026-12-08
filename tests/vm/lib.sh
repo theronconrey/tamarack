@@ -15,7 +15,7 @@ diagnostics() {  # [status]
     echo "=== tamarack-engine journal ===" >&2
     journalctl -b -u tamarack-engine --no-pager -o short-precise 2>&1 | tail -200 >&2
     echo "=== SELinux denials (this boot, transition noise left out) ===" >&2
-    ausearch -m AVC,USER_AVC,SELINUX_ERR -ts boot 2>/dev/null \
+    ausearch -m AVC,USER_AVC,SELINUX_ERR,USER_SELINUX_ERR -ts boot 2>/dev/null \
         | grep -Ev "$TRANSITION_NOISE" | grep -E 'denied|SELINUX_ERR' | head -100 >&2 || :
     echo "=== engine process context ===" >&2
     ps -eZ | grep -i tamarack >&2 || :
@@ -256,11 +256,16 @@ check_avc() {
         ls -l /var/log/audit/ >&2
         fail "check_avc does not see this test's audit records (no $AUDIT_MARK)"
     }
-    denials=$(grep -E '^type=(AVC|USER_AVC) ' <<< "$records" | grep denied \
+    # AVC and USER_AVC records that say "denied", and every SELINUX_ERR
+    # record: those report what is not an access check at all, such as a
+    # domain transition the kernel refused (op=security_bounded_transition)
+    # or a context it could not compute (op=security_compute_sid), and most
+    # do not contain the word "denied".
+    denials=$(grep -E '^type=((USER_)?AVC .*denied|(USER_)?SELINUX_ERR )' <<< "$records" \
         | grep -Ev "$TRANSITION_NOISE" | grep -Ev "$FEDORA_POLICY_GAPS") || :
     if [ -n "$denials" ]; then
         echo "$denials" >&2
-        fail "SELinux denials"
+        fail "SELinux denials or errors"
     fi
 }
 

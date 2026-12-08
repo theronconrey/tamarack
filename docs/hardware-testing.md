@@ -70,14 +70,17 @@ Cockpit page shows the same.
    (once snapshot restore is in `main`).
 
 After each step: `tamarack engine status`, `sudo btrfs scrub start -B
-/srv/tamarack`, and `sudo ausearch -m avc -ts recent` (any denial that
-mentions tamarack is a bug).
+/srv/tamarack`, and `sudo ausearch -m AVC,USER_AVC,SELINUX_ERR,USER_SELINUX_ERR
+-ts boot`. Report every record it prints, not only those that mention
+tamarack: the engine runs the storage tools in their own domains, so a
+denial it causes usually names `mdadm_t`, `lvm_t` or `fsadm_t`. (`-ts
+recent` only looks back ten minutes, which a rebuild outlasts.)
 
 ## 5. What to send back
 
 - The model of the box and of each drive, and `lsblk -o NAME,SIZE,MODEL,SERIAL,TRAN`.
 - What happened at each step, and how long the long steps took.
-- `journalctl -u tamarack-engine -b` and any AVC denials.
+- `journalctl -u tamarack-engine -b` and the `ausearch` output above.
 - Anything the Cockpit page said that was unclear or wrong.
 
 These results decide when execution can be on by default, and they give
