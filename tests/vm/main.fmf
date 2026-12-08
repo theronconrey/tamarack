@@ -87,3 +87,15 @@ require:
     tag+: [vm-build]
     summary: The pool comes back by itself after a reboot
     test: ./reboot.sh
+
+/two-drive:
+    tag+: [vm-raid6]
+    summary: 4 drives grow to 5 (RAID6) and 6, a UPS required; two drives pulled
+    test: ./two-drive.sh
+    duration: 30m
+
+/eight:
+    tag+: [vm-raid6]
+    summary: A new pool of eight drives is RAID6 with a bitmap
+    test: ./eight.sh
+    duration: 20m

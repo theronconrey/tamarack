@@ -25,7 +25,6 @@ from .identity import validate_identity
 from .layout import Disk, Layout, LayoutLayer, Member
 from .model import Level, PlanKind, Protection
 from .ops import Step, cmd
-from .policy import protection_for
 from .steps import (
     ChangePlan,
     UnsupportedChange,
@@ -75,11 +74,6 @@ def plan_add_drive(
         raise ValueError(f"{new_device} is too small to use")
     if layout.protection is Protection.SAME_DRIVE_MIRROR:
         return _single_to_mirror(layout, new)
-    if protection_for(len(layout.drives) + 1) is Protection.TWO_DRIVE:
-        raise UnsupportedChange(
-            "growing to 5 or more drives (two-drive protection) is not supported yet; "
-            "supported so far: 1 -> 2, 2 -> 3 and 3 -> 4 drives"
-        )
     return _add_to_parity(layout, new)
 
 

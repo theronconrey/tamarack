@@ -32,7 +32,7 @@ from .layout import Layout, LayoutLayer, Member
 from .model import Level, PlanKind, Protection
 from .ops import Command, Step, cmd, render_steps
 from .planner import END_RESERVE, META_PARTITION, START_RESERVE, bucket_tolerance
-from .policy import level_for, protection_for
+from .policy import MIN_RAID6_MEMBERS, level_for, protection_for
 from .units import GiB, align_down, format_size
 
 # (partition number, size in bytes, layer index)
@@ -119,9 +119,15 @@ def expand(layout: Layout, drive: int) -> Expansion:
     The drive joins layers it is not yet in, in order, while it has room: a
     single-parity layer (two members included) widens. Then
     leftover space on any drives is paired into new layers, SHR style.
+
+    With 5 or more drives (``layout`` counts the new one) every layer is
+    double parity: a single-parity layer joined now becomes RAID6, a RAID6
+    layer widens. A layer that can't be RAID6 afterwards (too few members,
+    or no room on the drive for it) would leave the pool weaker than its
+    drive count promises, so that is refused (decided Nov 24, 2026).
     """
-    if protection_for(len(layout.drives)) is Protection.TWO_DRIVE:
-        raise UnsupportedChange("layouts of 5 or more drives are not supported yet")
+    two_drive = protection_for(len(layout.drives)) is Protection.TWO_DRIVE
+    joinable = (Level.RAID5, Level.RAID6) if two_drive else (Level.RAID1, Level.RAID5)
     remaining = layout.free(drive)
     next_part = layout.next_partition(drive)
     joined: list[tuple[LayoutLayer, LayoutLayer]] = []
@@ -129,14 +135,15 @@ def expand(layout: Layout, drive: int) -> Expansion:
     for layer in layout.layers:
         if drive in layer.drive_indexes:
             continue
-        can_join = layer.level in (Level.RAID1, Level.RAID5) and not layer.copies_on_same_drive
+        can_join = layer.level in joinable and not layer.copies_on_same_drive
+        if two_drive and layer.member_count + 1 < MIN_RAID6_MEMBERS:
+            can_join = False
         if can_join and remaining >= layer.slice_size:
             member = Member(drive, next_part)
             next_part += 1
             remaining -= layer.slice_size
-            widened = LayoutLayer(
-                layer.index, Level.RAID5, layer.slice_size, (*layer.members, member)
-            )
+            level = Level.RAID6 if two_drive else Level.RAID5
+            widened = LayoutLayer(layer.index, level, layer.slice_size, (*layer.members, member))
             joined.append((layer, widened))
         else:
             kept.append(layer)
@@ -150,6 +157,16 @@ def expand(layout: Layout, drive: int) -> Expansion:
 
     widened_by_index = {w.index: w for _, w in joined}
     layers = [widened_by_index.get(layer.index, layer) for layer in layout.layers] + created
+    if two_drive:
+        weaker = [layer for layer in layers if layer.level is not Level.RAID6]
+        if weaker:
+            names = ", ".join(str(layer.index) for layer in weaker)
+            raise UnsupportedChange(
+                f"with {len(layout.drives)} drives every layer must survive two drive "
+                f"failures (RAID6), but layer{'s' if len(weaker) > 1 else ''} {names} "
+                f"can't become RAID6: it needs at least {MIN_RAID6_MEMBERS} drives that "
+                f"large, and room for it on the new drive"
+            )
     after = Layout(drives=list(layout.drives), layers=layers)
     after.validate()
     return Expansion(after=after, joined=joined, created=created, kept=kept)
@@ -197,6 +214,17 @@ def wait_idle(md: str) -> Command:
     for, which is not a failure here.
     """
     return cmd("mdadm", "--wait", md, tolerate_failure=True)
+
+
+def settle(seconds: int = 5) -> Command:
+    """A short pause before waiting on md.
+
+    After a RAID5 -> RAID6 level change md starts the recovery that writes
+    the second parity a moment later, from its own thread; ``mdadm --wait``
+    called before that finds nothing running and returns at once. The first
+    VM run hit exactly that. The pause gives md the moment it needs.
+    """
+    return cmd("sleep", str(seconds))
 
 
 def health_check(layout: Layout, skip: set[int] | None = None) -> Step:
@@ -271,6 +299,60 @@ def widen_step(before: LayoutLayer, after: LayoutLayer) -> Step:
             "bitmap nor a parity log, so keep the power on; mdadm resumes from its "
             "checkpoint after a power cut. Large layers take hours to days.",
         )
+    if after.level is Level.RAID6 and before.level is Level.RAID5:
+        # The new drive holds the second parity (mdadm's "-6" layout, kept
+        # with --layout=preserve), so md computes it on that drive alone:
+        # no restripe, no critical section, no backup file. PPL covers RAID5
+        # only, so RAID6 keeps a write-intent bitmap instead.
+        return Step(
+            f"Layer {before.index}: add a second parity on the new drive",
+            (
+                cmd("mdadm", md, "--add", added),
+                cmd("mdadm", "--grow", md, "--consistency-policy=resync"),
+                cmd(
+                    "mdadm",
+                    "--grow",
+                    md,
+                    "--level=6",
+                    f"--raid-devices={width}",
+                    "--layout=preserve",
+                ),
+                settle(),
+                wait_idle(md),
+                # Stops the step, harmlessly, if the second parity isn't all
+                # written yet: md takes no bitmap while it is recovering.
+                cmd("mdadm", "--detail", "--test", md),
+                cmd("mdadm", "--grow", md, "--bitmap=internal"),
+            ),
+            "Single parity (RAID 5) becomes double parity (RAID 6): md writes the second "
+            "parity onto the new drive while your files stay available, without moving "
+            "what is already stored. The partial parity log gives way to a write-intent "
+            "bitmap, as on every RAID 6 layer. Keep the power on until it's done.",
+        )
+    if before.level is Level.RAID6:
+        # mdadm reshapes only without a bitmap; "normalise" restripes a
+        # "-6" layout left by the conversion above into the standard one,
+        # which the reshape rewrites every stripe for anyway.
+        return Step(
+            f"Layer {before.index}: spread across {width} drives",
+            (
+                cmd("mdadm", md, "--add", added),
+                cmd("mdadm", "--grow", md, "--bitmap=none"),
+                cmd(
+                    "mdadm",
+                    "--grow",
+                    md,
+                    f"--raid-devices={width}",
+                    "--layout=normalise",
+                ),
+                wait_idle(md),
+                cmd("mdadm", "--grow", md, "--bitmap=internal"),
+            ),
+            "Double parity (RAID 6) is reshaped onto the new drive. md cannot reshape with "
+            "its write-intent bitmap on, so the bitmap is off for the reshape and back on "
+            "afterwards. Keep the power on; mdadm resumes from its checkpoint after a power "
+            "cut. Large layers take hours to days.",
+        )
     return Step(
         f"Layer {before.index}: spread across {width} drives",
         (
@@ -323,10 +405,14 @@ def expansion_steps(layout: Layout, exp: Expansion, own_drive: int) -> list[Step
             integrity = integrity_open(disk.device, d, [n for n, _, _ in parts])
             steps.append(Step(step.title, step.commands + tuple(integrity), step.note))
     steps += [create_layer_step(layer) for layer in exp.created]
-    if exp.changed:
+    # A layer that gains no space (RAID5 -> RAID6: the new drive holds the
+    # second parity) has nothing for LVM to grow into, and lvextend fails
+    # with "No size change" when nothing at all grew.
+    grown = [w for b, w in exp.joined if w.usable_nominal > b.usable_nominal]
+    if grown or exp.created:
         steps.append(
             grow_volume(
-                grown=[md_device(w.index) for _, w in exp.joined],
+                grown=[md_device(w.index) for w in grown],
                 created=[md_device(layer.index) for layer in exp.created],
             )
         )

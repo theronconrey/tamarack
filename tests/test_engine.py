@@ -937,7 +937,12 @@ def test_udisks_finds_tk_meta_partitions() -> None:
 
 
 def test_health_without_a_pool(tmp_path: Path) -> None:
-    assert engine(tmp_path).health() == {"status": "none", "degraded_layers": [], "drives": []}
+    assert engine(tmp_path).health() == {
+        "status": "none",
+        "degraded_layers": [],
+        "failures_tolerated_now": 0,
+        "drives": [],
+    }
 
 
 def test_health_of_a_good_pool_then_a_failing_and_a_missing_drive(tmp_path: Path) -> None:
