@@ -142,6 +142,26 @@ Every PR confirms:
 - [ ] New or changed units pass `systemd-analyze security` review
 - [ ] Privileged or destructive actions go through polkit
 - [ ] No `shell=True`, no secrets in code, logs or the image
+- [ ] What the documents and docstrings say about the changed code is still
+      true (section 9)
 - [ ] Any exception to these rules is explained in the PR
 
 Commits are signed off (`git commit -s`, Developer Certificate of Origin).
+
+## 9. Documents
+
+`CLAUDE.md`, this file, the README, `docs/` and the module docstrings are read
+before a change, by people and by coding agents, and an agent follows a stale
+sentence more faithfully than a person would. So they describe the code as it
+is:
+
+- **Update a statement with its code.** The pull request that finishes,
+  removes or replaces something also changes every sentence that says it is
+  coming, missing or done some other way. "Later", "not yet", "until X
+  passes" and "next" are the ones to search for.
+- **No numbers that drift** where a command can give them: say how to count
+  the tests, don't write the count.
+- **`tests/test_docs.py` passes.** It fails when a backticked path, module
+  name or constant in the documents points at nothing in the tree. It finds
+  names, not meanings, so reading what you touched is still part of the
+  review.

@@ -16,10 +16,10 @@ property changes and signals.
 The service gets the real command runner only when the administrator turns
 execution on in /etc/tamarack/engine.conf (see ``tamarack.runner``); without
 it ``Execute`` and ``Resume`` answer ``NotSupported``. Execution is for test
-machines until the VM test matrix passes (docs/design/engine.md, step 7).
+machines until the engine has run on real disks (README, Status).
 
 Run as ``/usr/libexec/tamarack-engine`` by ``tamarack-engine.service``
-(packaged in a later step), or for development:
+(data/systemd), or for development:
 ``python3 -m tamarack.service --session --state-dir DIR``.
 """
 
@@ -730,7 +730,7 @@ class Service:
             "Step": lambda: status.step,
             "StepCount": lambda: status.step_count,
             "StepTitle": lambda: status.step_title,
-            "Progress": lambda: 0.0,  # resync and reshape progress: with the real runner
+            "Progress": lambda: 0.0,  # resync and reshape progress: not reported yet
             "Message": lambda: status.message,
             "NeedsCheck": lambda: status.needs_check,
             "CanCancel": lambda: status.can_cancel,

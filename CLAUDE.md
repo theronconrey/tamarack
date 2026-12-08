@@ -20,14 +20,20 @@ In particular:
   talks to it over D-Bus and polkit authorizes. Sandbox every unit.
 - External commands run with argument lists, never `shell=True`; validate
   device paths and all input; never put secrets in code, logs or the image.
-- Keep everything a dry run until the step journal and safety checks exist;
-  nothing in this repository may write to a disk without an explicit,
-  reviewed, polkit-authorized execution path.
+- Execution stays off unless `/etc/tamarack/engine.conf` turns it on. Nothing
+  in this repository may write to a disk except through an explicit, reviewed,
+  polkit-authorized plan run as a journaled job. The one decided exception is
+  putting back a pool drive that returned (`tamarack.readd`, Nov 24, 2026),
+  which erases nothing; don't add another without the owner deciding it.
 - Before finishing: `python3 -m pytest`, `ruff check .`, `ruff format --check .`
   and `mypy` must all pass; new files get the SPDX header; commits are signed
   off (`git commit -s`).
 - If a change can't follow a rule, stop and say so in the pull request instead
   of working around it.
+- Keep the documents true (`CONTRIBUTING.md`, section 9): a change that
+  finishes, removes or replaces something updates what `CLAUDE.md`, the
+  README, `docs/` and the module docstrings say about it, in the same pull
+  request.
 
 Attribution:
 

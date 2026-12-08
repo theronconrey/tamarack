@@ -704,12 +704,12 @@ Then the roadmap tracks:
 | 3 | Snapshots: snapper, 24/7/4/6 | #26 |
 | 4 | NFS shares | #27 |
 | — | Opening the pool at boot (`/etc/integritytab`) | #28 |
-| 5 | Cockpit page | next |
+| 5 | Cockpit page | built ([cockpit.md](cockpit.md)) |
 | 6 | bootc image | |
 | 7 | TerraMaster F4-425 Pro bring-up | |
 
 Destructive execution still stays off by default (`/etc/tamarack/engine.conf`)
-until the reboot test passes and the box has run on real disks.
+until the box has run on real disks. The reboot test passes (#29).
 
 ## 12. Decided defaults
 
@@ -740,11 +740,12 @@ Settled:
   `mdadm --assemble --update=homehost --homehost=any`; the engine does not
   do that yet.
 
+- The Cockpit page is the main client (track 5; [cockpit.md](cockpit.md)).
+- Late-arriving drives: a pool drive that appears after boot has opened the
+  integrity mappings is re-added by the engine, at start and when drives
+  change ("Drives coming and going", `tamarack.readd`).
+
 Open:
 
 - **PPL's write cost on real disks.**
 - **Two-drive protection** (5+ drives) in grow.
-- **The Cockpit page** as the main client (track 5).
-- **Late-arriving drives.** If a pool drive appears after boot has opened
-  the integrity mappings, nothing opens its mapping later; the engine could
-  do it on start or on a udev event.

@@ -15,8 +15,9 @@ execution on in ``/etc/tamarack/engine.conf``::
 Without that file, or with anything but ``yes``, the engine plans and
 reviews but refuses to execute. The one command it runs regardless is
 ``tamarack-meta read``, which only reads the layout records on the drives.
-Until the VM test matrix (step 7 of docs/design/engine.md) passes,
-execution is meant for test machines only.
+The VM test matrix (step 7 of docs/design/engine.md) passes; execution is
+still meant for test machines only, until the engine has run on real disks
+(README, Status).
 """
 
 from __future__ import annotations

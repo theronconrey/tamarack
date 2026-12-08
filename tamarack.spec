@@ -72,7 +72,7 @@ system bus that plans changes, has polkit authorize each one, and runs
 approved plans step by step with a journal that survives power cuts.
 
 Execution is off unless the engine configuration file in /etc/tamarack turns
-it on. It is meant for test machines until the VM test matrix passes.
+it on. It is meant for test machines until it has run on real disks.
 
 %package selinux
 Summary:        SELinux policy module for the Tamarack storage engine
