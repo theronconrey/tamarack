@@ -32,6 +32,7 @@ MAX_PATH = 4096
 MAX_ENTRIES = 5000  # a folder listing stops here and says so
 MAX_ATTEMPTS = 100  # " 2" .. " 100" after the restored name
 NAME_MAX = 255  # bytes
+MAX_EXT = 32  # bytes; a longer "extension" is treated as part of the name
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -117,6 +118,10 @@ def list_folder(snapshot_root: str, parts: list[str]) -> dict[str, Any]:
 def restored_name(name: str, label: str, attempt: int, is_folder: bool) -> str:
     """``photo (from 2026-11-20 14.00).jpg``, with " 2", " 3"… on later attempts."""
     stem, ext = (name, "") if is_folder else os.path.splitext(name)
+    if len(ext.encode()) > MAX_EXT:
+        # Not a file type, just a dot early in a long name: the tag goes last,
+        # so the name can be cut to fit.
+        stem, ext = name, ""
     tag = f" (from {label}{'' if attempt == 1 else f' {attempt}'})"
     room = NAME_MAX - len((tag + ext).encode())
     stem = stem.encode()[:room].decode(errors="ignore")
