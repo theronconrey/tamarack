@@ -769,7 +769,100 @@ class Engine:
         change = self._planner(
             lambda: plan_replace(layout, failed_device, info.size, info.device, True, info.identity)
         )
+        if (refusal := self._rebuild_refusal(layout, failed_device)) is not None:
+            raise refusal
         return self._store_change(change, warnings)
+
+    def _in_sync(self, layer: int) -> set[str] | None:
+        """device-mapper names of the members md holds in sync in layer ``layer``.
+
+        Stricter than ``_md_members``: a member still being rebuilt (``spare``)
+        is not redundancy yet. ``None`` when the array is not running; md
+        lists an inactive array's members too, and they protect nothing.
+        """
+        link = os.path.join(self.root, "dev", "md", f"tk-l{layer}")
+        md = os.path.basename(os.path.realpath(link))
+        base = os.path.join(self.root, "sys", "block", md, "md")
+
+        def read(*parts: str) -> str:
+            try:
+                with open(os.path.join(*parts)) as f:
+                    return f.read().strip()
+            except OSError:
+                return ""
+
+        if read(base, "array_state") in ("", "clear", "inactive"):
+            return None
+        names: set[str] = set()
+        try:
+            entries = [e for e in os.listdir(base) if e.startswith("dev-")]
+        except OSError:
+            return None
+        for entry in entries:
+            flags = read(base, entry, "state").split(",")
+            if "in_sync" not in flags or "faulty" in flags:
+                continue
+            block = os.path.basename(os.path.realpath(os.path.join(base, entry, "block")))
+            if name := read(self.root, "sys", "block", block, "dm", "name"):
+                names.add(name)
+        return names
+
+    def _rebuild_refusal(self, layout: Layout, failed_device: str) -> EngineError | None:
+        """Why ``failed_device`` may not be rebuilt now, or None.
+
+        A rebuild starts by failing the named drive's members out of their
+        arrays. That is only safe when the drive really is the one md lacks:
+
+        * no layer may end up with more members gone than it tolerates,
+          counting the named drive's member and every member md does not
+          hold in sync now (one for single parity, two for double);
+        * a drive that is attached and in sync in every layer has not
+          failed: swapping a working drive is a replace, which keeps the
+          old copy until the new one is complete.
+        """
+        index = next(i for i, d in enumerate(layout.drives) if d.device == failed_device)
+        mine = working = 0
+        for layer in layout.layers:
+            own = [m for m in layer.members if m.drive == index]
+            if not own:
+                continue
+            in_sync = self._in_sync(layer.index)
+            if in_sync is None:
+                return Degraded(
+                    f"layer {layer.index} is not running, so nothing can be rebuilt into it: "
+                    f"start its array first (docs/recovery.md)"
+                )
+            gone = [
+                layout.drives[m.drive].device
+                for m in layer.members
+                if m.drive != index and integrity_device_name(m.drive, m.partition) not in in_sync
+            ]
+            if len(gone) + len(own) > layer.drive_failures_tolerated:
+                if not gone:
+                    return Degraded(f"layer {layer.index} cannot do without {failed_device}")
+                names = ", ".join(sorted(set(gone)))
+                return Degraded(
+                    f"layer {layer.index} is already running without {names}: taking "
+                    f"{failed_device} out as well would lose its data. Rebuild {gone[0]} "
+                    f"instead; if both drives have failed, restore from backup"
+                )
+            mine += len(own)
+            working += sum(1 for m in own if integrity_device_name(m.drive, m.partition) in in_sync)
+        if mine and working == mine and self._attached(layout.drives[index].identity):
+            return InvalidArgument(
+                f"{failed_device} is attached and working in every layer, so it has not "
+                f"failed: to swap a working drive, replace it. If you have just pulled it, "
+                f"wait a few seconds and try again"
+            )
+        return None
+
+    def _attached(self, identity: str) -> bool:
+        """Whether a drive with this identity is attached now, under any path."""
+        try:
+            verdicts = self.drives.classify(None)
+        except EngineError:
+            return False
+        return any(v.get("identity") == identity for v in verdicts.values())
 
     # --- a pool drive that comes back ---------------------------------------------
 
@@ -1419,6 +1512,12 @@ class Engine:
         if degraded - _rebuilt_layers(plan.document):
             names = ", ".join(str(i) for i in sorted(degraded))
             raise Degraded(f"layer {names} is degraded: replace the failed drive first")
+        if plan.kind is PlanKind.REBUILD and self._layout is not None:
+            # Again, as when planning: a drive may have come back, or another
+            # may have failed, in the half hour a plan lives.
+            failed = next(d["device"] for d in plan.document["drives"] if d["role"] == "failed")
+            if (refusal := self._rebuild_refusal(self._layout, failed)) is not None:
+                raise refusal
         if self.on_battery:
             raise OnBattery("the UPS is on battery; try again when power is back")
         if not self._ups_present() and not opts.no_ups:

@@ -216,6 +216,8 @@ asks for the admin password again. Each check passes polkit the plan's
 | `confirm-erase` differs from `Erases` | request | `…Error.NotConfirmed` |
 | A drive is missing or its identity changed | UDisks2 | `…Error.DriveChanged` |
 | An array is degraded (except the layer a rebuild plan is fixing) | sysfs `md/degraded` | `…Error.Degraded` |
+| A rebuild names a drive other than the one md lacks, or its layer is not running | sysfs `md/dev-*/state`, `md/array_state` | `…Error.Degraded` |
+| A rebuild names a drive that is attached and in sync in every layer | the same, and UDisks2 | `…Error.InvalidArgument` |
 | A UPS is on battery | UPower `OnBattery` | `…Error.OnBattery` |
 | No UPS, and `options["no-ups"]` was not typed | UPower | `…Error.NoUps` |
 | No backup confirmed in the last 7 days (add, replace and rebuild plans) | `ConfirmBackup` timestamp | `…Error.NoRecentBackup` |
@@ -228,6 +230,18 @@ needed only until the "Take the old drive out of the pool" step (called
 pulled. Degraded arrays are not re-checked between steps: each plan's own
 health-check step stops it first, and rebuilds and reshapes degrade arrays
 on purpose.
+
+**A rebuild fails only the drive that has failed.** A rebuild plan starts
+with `mdadm --fail` on the named drive's members, so `PlanRebuild` and
+`Execute` both check, per layer the drive is in, that taking its member out
+leaves no more members gone than the layer tolerates (one with single
+parity, two with double), counting every member md does not hold `in_sync`
+now: a member still being rebuilt is not redundancy yet. Naming the wrong
+drive while another is the one missing is refused with the name of the
+drive to rebuild instead. A drive that is attached and in sync everywhere
+has not failed, and the owner is pointed to replace, which keeps the old
+copy until the new one is complete. A pulled drive md has not noticed yet
+(nothing written since) is still accepted: it is no longer attached.
 
 ### Status (step 5)
 
