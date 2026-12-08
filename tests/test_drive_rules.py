@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
-from tamarack.system import system_disks, system_sources
+from tamarack.commands import MOUNT_POINT
+from tamarack.system import POOL_MOUNT, busy_disks, system_disks, system_sources
 from tamarack.udisks import classify_drives
 
 TB = 10**12
@@ -191,3 +192,72 @@ def test_system_disks_follow_lvm_luks_and_btrfs_to_whole_drives(tmp_path: Path) 
     (root / "proc/swaps").write_text("Filename Type Size Used Priority\n")
     assert ("btrfs", "/dev/mapper/luks-root") in system_sources(str(root))
     assert system_disks(str(root)) == {os.makedev(259, 0), os.makedev(8, 0)}
+    # Every drive under any other mount is busy too (sdb, at /mnt/my disk).
+    assert busy_disks(str(root)) == system_disks(str(root)) | {os.makedev(8, 16)}
+
+
+def test_busy_disks_follow_a_backup_volume_under_lvm_but_never_the_pool(tmp_path: Path) -> None:
+    root = tmp_path
+    block(root, "nvme0n1", "259:0")
+    block(root, "sdb", "8:16")
+    block(root, "sdb1", "8:17", parent="sdb")
+    block(root, "sdc", "8:32")  # a pool drive
+    backup = block(root, "dm-3", "253:3")  # an LVM volume on sdb1
+    (backup / "slaves").mkdir()
+    (backup / "slaves" / "sdb1").touch()
+    pool = block(root, "dm-9", "253:9")  # the pool's volume, on sdc
+    (pool / "slaves").mkdir()
+    (pool / "slaves" / "sdc").touch()
+    (root / "dev/mapper").mkdir()
+    (root / "dev/mapper/backup-data").symlink_to("../dm-3")
+    (root / "dev/mapper/tamarack-data").symlink_to("../dm-9")
+    (root / "proc/self").mkdir(parents=True)
+    (root / "proc/self/mountinfo").write_text(
+        "21 1 0:31 / / rw - ext4 /dev/nvme0n1 rw\n"
+        "22 21 0:32 / /srv/tamarack rw - btrfs /dev/mapper/tamarack-data rw\n"
+        "24 22 0:34 / /srv/tamarack/shares/.snapshots rw - btrfs /dev/mapper/tamarack-data rw\n"
+        "23 21 0:33 / /mnt/backup rw - xfs /dev/mapper/backup-data rw\n"
+        "25 21 0:35 / /proc rw - proc proc rw\n"
+    )
+    (root / "proc/swaps").write_text("Filename Type Size Used Priority\n")
+    assert system_disks(str(root)) == {os.makedev(259, 0)}
+    assert busy_disks(str(root)) == {os.makedev(259, 0), os.makedev(8, 16)}
+    assert POOL_MOUNT == MOUNT_POINT
+
+
+def test_a_drive_under_a_mounted_volume_is_refused_not_warned_about() -> None:
+    """An LVM physical volume has no mount point of its own, and without
+    UDisks2's LVM module no PhysicalVolume interface either: only the mount
+    above it says the drive is in use."""
+    objects: dict[str, Any] = {}
+    table = drive(objects, "sdb", number=os.makedev(8, 16))
+    partition(objects, table, "sdb1", block={"IdType": "LVM2_member", "IdUsage": "raid"})
+    idle = verdicts(objects)["/dev/sdb"]
+    assert idle["verdict"] == "warn" and "LVM" in idle["warnings"][0]  # leftover data: a warning
+    busy = verdicts(objects, busy={os.makedev(8, 16)})["/dev/sdb"]
+    assert busy["verdict"] == "refuse"
+    assert busy["reasons"] == [
+        "it is in use: a file system or swap that lives on it is active "
+        "(through LVM, encryption or a file system across several drives)"
+    ]
+    # The system drive says so once, not twice.
+    both = verdicts(objects, system={os.makedev(8, 16)}, busy={os.makedev(8, 16)})["/dev/sdb"]
+    assert both["reasons"] == ["the operating system is on it"]
+
+
+def test_a_drive_something_is_built_on_is_refused(tmp_path: Path) -> None:
+    """An active volume group nobody has mounted (a VM's disk, say) still
+    holds its partitions: the kernel lists the holders."""
+    objects: dict[str, Any] = {}
+    table = drive(objects, "sdb")
+    partition(objects, table, "sdb1")
+    drive(objects, "sdc")
+    holders = tmp_path / "sys/class/block/sdb1/holders"
+    holders.mkdir(parents=True)
+    (holders / "dm-3").touch()
+    (tmp_path / "sys/class/block/sdc/holders").mkdir(parents=True)  # empty: nothing on it
+    v = verdicts(objects, sysfs_root=str(tmp_path))
+    assert v["/dev/sdb"]["reasons"] == [
+        "it is in use: /dev/sdb1 is part of dm-3 (LVM, encryption or another mapping built on it)"
+    ]
+    assert v["/dev/sdc"]["verdict"] == "suggest"

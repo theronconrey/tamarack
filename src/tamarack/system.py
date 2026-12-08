@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The drives the running system lives on, from /proc and /sys.
+"""The drives the running system lives on or is using, from /proc and /sys.
 
 A drive that holds the operating system must never join the pool, even
 when nothing on it looks "in use" to UDisks2: an LVM physical volume or a
@@ -8,6 +8,11 @@ multi-device btrfs root, shows no mount point of its own. So the engine
 starts from the system's mount points and swap, and follows each one down
 through device-mapper, md and partitions (``/sys/class/block/X/slaves``
 and the partition's parent) to whole drives.
+
+The same is true of any other mounted volume: a backup disk under LVM at
+``/mnt/backup`` shows no mount point on the drive either. ``busy_disks``
+follows every mount but the pool's own the same way, so a drive in use
+anywhere is refused, not offered with a warning about the data on it.
 
 Results are device numbers (``os.makedev``), the same as UDisks2's
 ``Block.DeviceNumber``, so they compare exactly whatever path names the
@@ -22,6 +27,9 @@ import os
 SYSTEM_MOUNTS = frozenset(
     {"/", "/boot", "/boot/efi", "/efi", "/sysroot", "/usr", "/var", "/etc", "/home"}
 )
+# The pool's own mount point (commands.MOUNT_POINT): its drives are the pool,
+# and are told apart by their tk-meta partition, not by being in use.
+POOL_MOUNT = "/srv/tamarack"
 
 
 def _read(path: str) -> str:
@@ -46,20 +54,37 @@ def _unescape(field: str) -> str:
     return "".join(out)
 
 
-def system_sources(root: str = "/") -> set[tuple[str, str]]:
-    """(filesystem type, source device path) of every system mount, plus swap."""
-    found: set[tuple[str, str]] = set()
+def _mounts(root: str) -> list[tuple[str, str, str]]:
+    """(mount point, filesystem type, source) of every mount, from mountinfo."""
+    found = []
     for line in _read(os.path.join(root, "proc/self/mountinfo")).splitlines():
         before, _, after = line.partition(" - ")
         fields, tail = before.split(), after.split()
         if len(fields) < 5 or len(tail) < 2:
             continue
-        if _unescape(fields[4]) in SYSTEM_MOUNTS:
-            found.add((tail[0], _unescape(tail[1])))
-    for line in _read(os.path.join(root, "proc/swaps")).splitlines()[1:]:
-        if line.split():
-            found.add(("swap", line.split()[0]))
+        found.append((_unescape(fields[4]), tail[0], _unescape(tail[1])))
     return found
+
+
+def _swaps(root: str) -> set[tuple[str, str]]:
+    lines = _read(os.path.join(root, "proc/swaps")).splitlines()[1:]
+    return {("swap", line.split()[0]) for line in lines if line.split()}
+
+
+def system_sources(root: str = "/") -> set[tuple[str, str]]:
+    """(filesystem type, source device path) of every system mount, plus swap."""
+    found = {(fstype, source) for point, fstype, source in _mounts(root) if point in SYSTEM_MOUNTS}
+    return found | _swaps(root)
+
+
+def busy_sources(root: str = "/") -> set[tuple[str, str]]:
+    """The same for every mount except the pool's own and what is under it."""
+    found = {
+        (fstype, source)
+        for point, fstype, source in _mounts(root)
+        if point != POOL_MOUNT and not point.startswith(POOL_MOUNT + "/")
+    }
+    return found | _swaps(root)
 
 
 def _block_name(root: str, source: str) -> str:
@@ -118,9 +143,18 @@ def _dev_number(root: str, name: str) -> int | None:
 
 
 def system_disks(root: str = "/") -> set[int]:
-    """Device numbers of every whole drive the running system uses."""
+    """Device numbers of every whole drive the running system lives on."""
+    return _disks_of(root, system_sources(root))
+
+
+def busy_disks(root: str = "/") -> set[int]:
+    """Device numbers of every whole drive under a mount or swap, the pool's aside."""
+    return _disks_of(root, busy_sources(root))
+
+
+def _disks_of(root: str, sources: set[tuple[str, str]]) -> set[int]:
     disks: set[str] = set()
-    for fstype, source in system_sources(root):
+    for fstype, source in sources:
         name = _block_name(root, source)
         if not name:
             continue

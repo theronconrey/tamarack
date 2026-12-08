@@ -261,6 +261,17 @@ def _sysfs(root: str, block: Mapping[str, Any], name: str) -> str:
         return ""
 
 
+def _holders(root: str, block: Mapping[str, Any]) -> list[str]:
+    """Kernel names of the devices built on this one (device-mapper, md, bcache)."""
+    kernel = os.path.basename(_path(block.get("Device", b"")))
+    if not kernel:
+        return []
+    try:
+        return sorted(os.listdir(os.path.join(root, "sys/class/block", kernel, "holders")))
+    except OSError:
+        return []
+
+
 def _existing_data(objects: Objects, path: str, interfaces: Mapping[str, Any]) -> list[str]:
     """What is on the drive now, in words: "2 TB NTFS partition 'Photos'"."""
     from .units import format_size
@@ -288,11 +299,13 @@ def classify_drives(
     devices: Iterable[str] | None = None,
     system: set[int] | None = None,
     sysfs_root: str = "/",
+    busy: set[int] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Whether each drive may join the pool: verdict, reasons and warnings.
 
     ``devices`` defaults to every whole drive UDisks2 knows; ``system`` is
-    the device numbers of the drives the OS lives on (``tamarack.system``).
+    the device numbers of the drives the OS lives on and ``busy`` those of
+    every drive under a mount or swap (``tamarack.system``).
     """
     from .commands import META_PARTLABEL
 
@@ -360,8 +373,31 @@ def classify_drives(
             why = _in_use(interfaces) or next(
                 (w for w in (_in_use(i) for i in partitions) if w), ""
             )
+            # UDisks2 sees a mount, swap or md on the block itself. What is
+            # stacked on it (LVM, encryption, a multi-device btrfs) shows
+            # only from the mount downwards (``busy``) or as a holder.
+            held = next(
+                (
+                    (_path(i[BLOCK].get("Device", b"")), h)
+                    for i in [interfaces, *partitions]
+                    if (h := _holders(sysfs_root, i[BLOCK]))
+                ),
+                None,
+            )
+            in_system = bool(system and number is not None and int(number) in system)
             if why:
                 reasons.append(f"it is in use: something on it {why}")
+            elif busy and number is not None and int(number) in busy and not in_system:
+                reasons.append(
+                    "it is in use: a file system or swap that lives on it is active "
+                    "(through LVM, encryption or a file system across several drives)"
+                )
+            elif held:
+                name, holders = held
+                reasons.append(
+                    f"it is in use: {name} is part of {', '.join(holders)} "
+                    "(LVM, encryption or another mapping built on it)"
+                )
 
         state, detail = find_health(objects, [device]).get(device, ("unknown", ""))
         if state == "failing":
@@ -432,9 +468,11 @@ class UDisksDrives:
         return find_details(self.objects(), devices)
 
     def classify(self, devices: list[str] | None = None) -> dict[str, dict[str, Any]]:
-        from .system import system_disks
+        from .system import busy_disks, system_disks
 
-        return classify_drives(self.objects(), devices, system_disks(self.root), self.root)
+        return classify_drives(
+            self.objects(), devices, system_disks(self.root), self.root, busy_disks(self.root)
+        )
 
 
 class DriveRecords:
